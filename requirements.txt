@@ -1,0 +1,17 @@
+# --- Runtime (wajib) ---
+requests>=2.31.0
+pandas>=2.1.0
+numpy>=1.26.0
+schedule>=1.2.0
+flask>=3.0.0
+
+# Catatan: indikator dihitung manual (indicator.py) — library `ta` TIDAK dipakai.
+
+# --- Sinkronisasi Google Drive (multi-device, opsional) ---
+# Bila EWS_GDRIVE_SYNC dimatikan, library ini tidak wajib ada (import di-guard).
+google-api-python-client>=2.100.0
+google-auth>=2.23.0
+
+# --- Build .exe standalone (opsional, hanya untuk build_exe.bat) ---
+# Tidak diperlukan untuk menjalankan main.py / webapp.py.
+pyinstaller>=6.0.0
