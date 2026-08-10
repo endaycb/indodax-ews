@@ -123,6 +123,24 @@ def entry_of(pair: str) -> Optional[float]:
     return info[0] if info else None
 
 
+def previous_event(pair: str) -> Optional[dict]:
+    """Event pump TERAKHIR yang sudah selesai ("done") untuk pair ini — bukan
+    event yang sedang "scanning" sekarang (itu acuan `entry_info()`).
+
+    Dipakai `scanner.format_fomo_alert` untuk baris "Pump sebelumnya": konteks
+    bagaimana pump terakhir pair ini berakhir (entry + perubahan akhir), supaya
+    pembaca tahu pump di pair ini historisnya cenderung untung atau rugi. None
+    bila belum ada riwayat pump lain untuk pair ini.
+    """
+    pair = str(pair).strip().lower()
+    with _LOCK:
+        candidates = [s for s in _data["scans"] if s["pair"] == pair and s["status"] != "scanning"]
+        if not candidates:
+            return None
+        rec = max(candidates, key=lambda s: s["entry_ts"])
+        return _row(dict(rec))
+
+
 def scanning_pairs() -> List[str]:
     """Pair dengan event scan masih aktif (untuk polling harga oleh engine)."""
     with _LOCK:

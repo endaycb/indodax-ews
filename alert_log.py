@@ -138,11 +138,19 @@ def _save_locked() -> None:
     cloud_sync.push(os.path.basename(config.ALERT_LOG_FILE), config.ALERT_LOG_FILE)
 
 
-def record(sig) -> dict:
+def record(sig, kind: str = "teknikal") -> dict:
     """Catat satu alert terkirim (dipanggil setelah Telegram sukses).
 
     `sig` adalah objek Signal (scanner). Menyimpan harga entry/SL/TP mentah untuk
     evaluasi performa. Kembalikan record yang dibuat.
+
+    `kind` = detektor yang membunyikannya ("teknikal" | "fomo" | "fomo-early" |
+    "akumulasi" | "pra-alert"). Pertanyaannya berbeda dari `level` (seberapa
+    kuat) maupun `is_fomo` (memicu jalur uang atau tidak), dan dipisah justru
+    supaya kanal peringatan dini bisa diukur sendiri: tanpa ini semuanya
+    melebur ke win-rate headline dan menggeser angka yang sudah dilacak
+    berbulan-bulan tanpa ada yang berubah pada aturan lamanya. Record lama tidak
+    punya field ini — `performance.py` menyimpulkannya dari `is_fomo`.
     """
     global _seq
     p = sig.plan
@@ -164,6 +172,7 @@ def record(sig) -> dict:
             "level": int(sig.level),
             "score": int(sig.score),
             "is_fomo": is_fomo,
+            "kind": str(kind or "teknikal"),
             "entry": float(p.entry),
             "sl": float(p.stop_loss),
             "tp1": float(p.tp1),
@@ -268,7 +277,7 @@ def recent(limit: int = 100) -> List[dict]:
 def to_csv() -> str:
     """Serialisasi seluruh riwayat ke CSV string."""
     cols = [
-        "id", "ts", "pair", "display", "action", "level", "score", "is_fomo",
+        "id", "ts", "pair", "display", "action", "level", "score", "is_fomo", "kind",
         "entry", "sl", "tp1", "tp2", "tp3", "rr", "status", "outcome_ts",
         "peak", "trough", "last_price",
         # instrumentasi (lihat _instrumentation) — dipakai analisa/backtest

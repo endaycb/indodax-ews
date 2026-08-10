@@ -39,11 +39,38 @@ _DEFAULTS: Dict[str, Any] = {
     "fomo_slow_window_hours": config.FOMO_SLOW_WINDOW_HOURS,  # lebar jendela deteksi pump bertahap (jam)
     "fomo_slow_price_pct": config.FOMO_SLOW_PRICE_PCT,        # ambang % lonjakan kumulatif (jendela bertahap)
     "fomo_slow_vol_mult": config.FOMO_SLOW_VOL_MULT,          # ambang kelipatan volume (jendela bertahap)
+    # Peringatan pump DINI (+3%/2x): kanal terpisah, TIDAK menyalakan is_fomo
+    # sehingga auto_trade/fomo_history/backtest tidak ikut berubah artinya.
+    "fomo_early_enabled": config.FOMO_EARLY_ENABLED,
+    "fomo_early_price_pct": config.FOMO_EARLY_PRICE_PCT,
+    "fomo_early_vol_mult": config.FOMO_EARLY_VOLUME_MULT,
+    # Akumulasi (pra-pump): volume masuk sementara harga masih diam.
+    # `accum_enabled` = deteksi, `accum_notify` = kirim ke Telegram. Dua sakelar
+    # karena keduanya memang dua keputusan: mengamati tidak berbiaya, memberi
+    # tahu iya (default notify MATI — lihat config.ACCUM_NOTIFY).
+    "accum_enabled": config.ACCUM_ENABLED,
+    "accum_notify": config.ACCUM_NOTIFY,
+    "accum_vol_mult": config.ACCUM_VOL_MULT,
+    "accum_max_price_pct": config.ACCUM_MAX_PRICE_PCT,
+    "accum_max_slow_pct": config.ACCUM_MAX_SLOW_PCT,
+    "accum_rsi_max": config.ACCUM_RSI_MAX,
+    # Pra-alert: watchlist yang skornya menanjak beberapa scan berturut-turut.
+    "prealert_score": config.PREALERT_SCORE,
+    "prealert_min_delta": config.PREALERT_MIN_DELTA,
     # Gate likuiditas KHUSUS alert FOMO — jauh lebih ketat dari MAX_SPREAD_PCT
     # umum. Trade pump ditahan ~30 menit, jadi spread lebar membuat breakeven
     # naik di atas kemenangan tipikalnya (lihat config.FOMO_MAX_SPREAD_PCT).
     "fomo_max_spread_pct": config.FOMO_MAX_SPREAD_PCT,
     "fomo_min_depth_idr": config.FOMO_MIN_DEPTH_IDR,
+    # Seleksi alert FOMO (lihat config.FOMO_GATE_LIQUIDITY). Menyaring KIRIM,
+    # bukan deteksi: pump yang tertahan tetap masuk fomo_history/paper_trade.
+    "fomo_gate_liquidity": config.FOMO_GATE_LIQUIDITY,
+    "fomo_alert_core_only": config.FOMO_ALERT_CORE_ONLY,
+    # Band harga coin untuk alert FOMO (0 = mati). BEDA LAPISAN dengan
+    # `min_price_idr` di bawah: yang itu mencoret pair dari universe scan,
+    # yang ini hanya menahan alertnya — pump-nya tetap discan & terekam.
+    "fomo_alert_min_price": config.FOMO_ALERT_MIN_PRICE,
+    "fomo_alert_max_price": config.FOMO_ALERT_MAX_PRICE,
     "confirmed_only": config.CONFIRMED_ONLY,       # buang candle terakhir (no repaint)
     "min_price_idr": config.MIN_COIN_PRICE_IDR,    # abaikan coin dgn harga < ini (IDR, 0=off)
     # Jam buka pasar: tiap hari jam ini, full scan tambahan (di luar cadence normal).
@@ -85,7 +112,31 @@ _DEFAULTS: Dict[str, Any] = {
     "auto_trade_order_type": config.AUTO_TRADE_ORDER_TYPE,  # market | limit
     "auto_trade_slip_pct": config.AUTO_TRADE_SLIP_PCT,      # offset limit beli di atas ask (%)
     "auto_trade_max_spread_pct": config.AUTO_TRADE_MAX_SPREAD_PCT,  # 0 = jangan pernah lewati
+    "auto_trade_min_depth_idr": config.AUTO_TRADE_MIN_DEPTH_IDR,    # kedalaman buku minimum utk beli
+    # Beli pair yang SAMA berulang dalam satu pump (guard saldo tetap berlaku).
+    # Default OFF: menyalakannya memperluas apa yang dibeli dengan uang sungguhan,
+    # jadi harus keputusan sadar. Lihat config.AUTO_TRADE_REPEAT_BUY.
+    "auto_trade_repeat_buy": config.AUTO_TRADE_REPEAT_BUY,
+    # Saringan pump yang layak DIBELI — cermin dari fomo_alert_* tapi knob
+    # sendiri, karena gate alert tidak menahan pembelian (lihat
+    # config.AUTO_TRADE_MIN_PRICE).
+    "auto_trade_min_price": config.AUTO_TRADE_MIN_PRICE,
+    "auto_trade_max_price": config.AUTO_TRADE_MAX_PRICE,
+    "auto_trade_min_vol_idr": config.AUTO_TRADE_MIN_VOL_IDR,
     "auto_trade_dust_idr": config.AUTO_TRADE_DUST_IDR,      # ambang "masih dianggap pegang coin"
+    # --- Segmen Alert: kirim-ke-Telegram independen per kanal. Mematikan salah
+    # satu di sini TIDAK mematikan deteksi/backend-nya (dashboard, auto-trade,
+    # fomo_sim, fomo_history, alert_log tetap jalan seperti biasa) — hanya
+    # menahan pesannya sampai ke Telegram. Pola yang sama seperti accum_enabled
+    # vs accum_notify (yang sudah ada), diterapkan ke seluruh kanal termasuk
+    # yang sebelumnya sama sekali tidak punya sakelar kirim (teknikal, pra-alert,
+    # alert harga manual). `accum_notify` di atas MELAYANI peran yang sama untuk
+    # kanal akumulasi — sengaja tidak diduplikasi jadi key baru di sini.
+    "alert_technical_enabled": True,   # kirim alert BUY/SELL (level>=1) ke Telegram
+    "alert_fomo_enabled": True,        # kirim alert FOMO/pump ke Telegram
+    "alert_fomo_early_enabled": True,  # kirim peringatan pump dini ke Telegram
+    "alert_prealert_enabled": True,    # kirim pra-alert (skor menanjak) ke Telegram
+    "alert_price_enabled": True,       # kirim alert harga manual (price_alert.py) ke Telegram
     "mutes": {},                                   # {pair: until_epoch} — bisukan alert
     "price_alerts": [],                            # alert harga manual (lihat price_alert.py)
     "presets": {},                                 # {nama: {field tuning}} — preset threshold
@@ -99,6 +150,14 @@ _DEFAULTS: Dict[str, Any] = {
         "calculator": True,    # kalkulator position sizing
         "performance": True,   # win-rate (evaluasi + panel)
         "simulation": True,    # simulasi P&L per coin
+        # Radar pasar: pra-saring SELURUH pair dari summaries yang sudah
+        # di-fetch (nol request tambahan) untuk mempromosikan pair yang sedang
+        # bergerak ke scan penuh. Mati = kembali ke perilaku lama, yaitu hanya
+        # tier inti + giliran yang discan.
+        "radar": True,
+        "fomo_early": True,    # peringatan pump dini (+3%/2×), kanal terpisah dari FOMO
+        "accumulation": True,  # peringatan akumulasi: volume masuk, harga belum gerak
+        "prealert": True,      # pra-alert watchlist yang skornya menanjak
         "fomo_sim": True,      # simulasi P&L FOMO (beli pump → lacak 10s → jual otomatis)
         "fomo_history": True, # riwayat/grafik historis SETIAP event pump (dibeli atau tidak)
         "paper_trade": True,   # paper-trading log: tiap pump dicatat + biaya, tanpa uang asli
@@ -281,6 +340,66 @@ def update(patch: Dict[str, Any]) -> Dict[str, Any]:
             except (TypeError, ValueError):
                 pass
 
+        # --- Peringatan pump DINI (fomo_early) ---
+        if "fomo_early_enabled" in patch and patch["fomo_early_enabled"] is not None:
+            _data["fomo_early_enabled"] = bool(patch["fomo_early_enabled"])
+
+        if patch.get("fomo_early_price_pct") is not None:
+            try:
+                _data["fomo_early_price_pct"] = max(0.5, float(patch["fomo_early_price_pct"]))
+            except (TypeError, ValueError):
+                pass
+
+        if patch.get("fomo_early_vol_mult") is not None:
+            try:
+                _data["fomo_early_vol_mult"] = max(1.0, float(patch["fomo_early_vol_mult"]))
+            except (TypeError, ValueError):
+                pass
+
+        # --- Akumulasi (pra-pump) ---
+        if "accum_enabled" in patch and patch["accum_enabled"] is not None:
+            _data["accum_enabled"] = bool(patch["accum_enabled"])
+
+        if "accum_notify" in patch and patch["accum_notify"] is not None:
+            _data["accum_notify"] = bool(patch["accum_notify"])
+
+        if patch.get("accum_vol_mult") is not None:
+            try:
+                _data["accum_vol_mult"] = max(1.0, float(patch["accum_vol_mult"]))
+            except (TypeError, ValueError):
+                pass
+
+        if patch.get("accum_max_price_pct") is not None:
+            try:
+                _data["accum_max_price_pct"] = max(0.1, float(patch["accum_max_price_pct"]))
+            except (TypeError, ValueError):
+                pass
+
+        if patch.get("accum_max_slow_pct") is not None:
+            try:
+                _data["accum_max_slow_pct"] = max(0.1, float(patch["accum_max_slow_pct"]))
+            except (TypeError, ValueError):
+                pass
+
+        if patch.get("accum_rsi_max") is not None:
+            try:
+                _data["accum_rsi_max"] = max(1.0, min(100.0, float(patch["accum_rsi_max"])))
+            except (TypeError, ValueError):
+                pass
+
+        # --- Pra-alert (watchlist yang skornya menanjak) ---
+        if patch.get("prealert_score") is not None:
+            try:
+                _data["prealert_score"] = max(0, min(100, int(patch["prealert_score"])))
+            except (TypeError, ValueError):
+                pass
+
+        if patch.get("prealert_min_delta") is not None:
+            try:
+                _data["prealert_min_delta"] = max(1, int(patch["prealert_min_delta"]))
+            except (TypeError, ValueError):
+                pass
+
         # Gate likuiditas khusus FOMO. Batas atas 0..config.MAX_SPREAD_PCT: gate
         # ini lapis KEDUA di belakang gate umum, jadi menyetelnya di atas ambang
         # umum tidak akan pernah berpengaruh — lebih baik dijepit daripada
@@ -298,6 +417,25 @@ def update(patch: Dict[str, Any]) -> Dict[str, Any]:
                 _data["fomo_min_depth_idr"] = max(0.0, float(patch["fomo_min_depth_idr"]))
             except (TypeError, ValueError):
                 pass
+
+        if "fomo_gate_liquidity" in patch and patch["fomo_gate_liquidity"] is not None:
+            _data["fomo_gate_liquidity"] = bool(patch["fomo_gate_liquidity"])
+
+        if "fomo_alert_core_only" in patch and patch["fomo_alert_core_only"] is not None:
+            _data["fomo_alert_core_only"] = bool(patch["fomo_alert_core_only"])
+
+        for _k in ("fomo_alert_min_price", "fomo_alert_max_price"):
+            if patch.get(_k) is not None:
+                try:
+                    _data[_k] = max(0.0, float(patch[_k]))
+                except (TypeError, ValueError):
+                    pass
+        # Band terbalik (min >= max, keduanya aktif) akan menahan SEMUA alert
+        # FOMO tanpa jejak yang jelas — tolak diam-diam ke default.
+        if (_data["fomo_alert_min_price"] > 0 and _data["fomo_alert_max_price"] > 0
+                and _data["fomo_alert_min_price"] >= _data["fomo_alert_max_price"]):
+            _data["fomo_alert_min_price"] = config.FOMO_ALERT_MIN_PRICE
+            _data["fomo_alert_max_price"] = config.FOMO_ALERT_MAX_PRICE
 
         # --- Simulasi P&L FOMO ---
         if "fomo_sim_auto" in patch and patch["fomo_sim_auto"] is not None:
@@ -347,9 +485,23 @@ def update(patch: Dict[str, Any]) -> Dict[str, Any]:
         if "fomo_takeout_button" in patch and patch["fomo_takeout_button"] is not None:
             _data["fomo_takeout_button"] = bool(patch["fomo_takeout_button"])
 
+        # --- Segmen Alert: kirim-ke-Telegram independen per kanal ---
+        for _k in (
+            "alert_technical_enabled",
+            "alert_fomo_enabled",
+            "alert_fomo_early_enabled",
+            "alert_prealert_enabled",
+            "alert_price_enabled",
+        ):
+            if _k in patch and patch[_k] is not None:
+                _data[_k] = bool(patch[_k])
+
         # --- Auto-trade uang sungguhan ---
+        # `auto_trade_repeat_buy` ikut di sini (bukan di _RESETTABLE) karena ia
+        # memperluas apa yang DIBELI, sama kategorinya dengan empat sakelar di
+        # atas: memuat preset ambang tidak boleh diam-diam menyalakannya.
         for _k in ("auto_trade_enabled", "auto_trade_buy", "auto_trade_sell",
-                   "auto_trade_dry_run"):
+                   "auto_trade_dry_run", "auto_trade_repeat_buy"):
             if _k in patch and patch[_k] is not None:
                 _data[_k] = bool(patch[_k])
 
@@ -382,12 +534,22 @@ def update(patch: Dict[str, Any]) -> Dict[str, Any]:
             ("auto_trade_slip_pct", 0.0, 5.0),
             ("auto_trade_max_spread_pct", 0.0, 50.0),
             ("auto_trade_dust_idr", 0.0, 10_000_000.0),
+            ("auto_trade_min_price", 0.0, 1e12),
+            ("auto_trade_max_price", 0.0, 1e12),
+            ("auto_trade_min_vol_idr", 0.0, 1e15),
+            ("auto_trade_min_depth_idr", 0.0, 1e15),
         ):
             if patch.get(_k) is not None:
                 try:
                     _data[_k] = max(_lo, min(_hi, float(patch[_k])))
                 except (TypeError, ValueError):
                     pass
+        # Band terbalik = tidak ada pump yang pernah lolos. Untuk jalur alert itu
+        # cuma sunyi; di sini artinya bot berhenti beli tanpa sebab yang terlihat.
+        if (_data["auto_trade_min_price"] > 0 and _data["auto_trade_max_price"] > 0
+                and _data["auto_trade_min_price"] >= _data["auto_trade_max_price"]):
+            _data["auto_trade_min_price"] = config.AUTO_TRADE_MIN_PRICE
+            _data["auto_trade_max_price"] = config.AUTO_TRADE_MAX_PRICE
 
         if isinstance(patch.get("modules"), dict):
             mods = dict(_data.get("modules", {}))
@@ -434,8 +596,23 @@ _RESETTABLE = (
     "fomo_slow_window_hours",
     "fomo_slow_price_pct",
     "fomo_slow_vol_mult",
+    "fomo_early_enabled",
+    "fomo_early_price_pct",
+    "fomo_early_vol_mult",
+    "accum_enabled",
+    "accum_notify",
+    "accum_vol_mult",
+    "accum_max_price_pct",
+    "accum_max_slow_pct",
+    "accum_rsi_max",
+    "prealert_score",
+    "prealert_min_delta",
     "fomo_max_spread_pct",
     "fomo_min_depth_idr",
+    "fomo_gate_liquidity",
+    "fomo_alert_core_only",
+    "fomo_alert_min_price",
+    "fomo_alert_max_price",
     "confirmed_only",
     "min_price_idr",
     "open_time_enabled",
@@ -455,6 +632,11 @@ _RESETTABLE = (
     "fomo_sim_strategy",
     "fomo_scan_keep_hours",
     "fomo_takeout_button",
+    "alert_technical_enabled",
+    "alert_fomo_enabled",
+    "alert_fomo_early_enabled",
+    "alert_prealert_enabled",
+    "alert_price_enabled",
     # Tuning auto-trade ikut direset/disimpan preset. Empat SAKLARNYA
     # (auto_trade_enabled/buy/sell/dry_run) SENGAJA TIDAK ada di sini: itu status
     # runtime seperti `enabled`, bukan tuning. Kalau ikut, memuat preset lama
@@ -466,6 +648,10 @@ _RESETTABLE = (
     "auto_trade_order_type",
     "auto_trade_slip_pct",
     "auto_trade_max_spread_pct",
+    "auto_trade_min_price",
+    "auto_trade_max_price",
+    "auto_trade_min_vol_idr",
+    "auto_trade_min_depth_idr",
     "auto_trade_dust_idr",
     "modules",
 )

@@ -1,0 +1,6 @@
+{
+  "bot_token": "PASTE_TELEGRAM_BOT_TOKEN_HERE",
+  "chat_id": "PASTE_TELEGRAM_CHAT_ID_HERE",
+  "interval_scan": 600,
+  "enabled": true
+}

@@ -1,0 +1,232 @@
+{
+  "nodes": [
+    {
+      "id": "claude_md",
+      "label": "CLAUDE.md - Indodax EWS Project Guide",
+      "file_type": "document",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "cloud_sync",
+      "label": "cloud_sync.py - Google Drive settings/alert_history sync",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 25-30, 45-46, 145-151, 165, 233-236",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "settings_store",
+      "label": "settings_store.py - runtime settings.json store",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 145-151, 167",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "alert_log",
+      "label": "alert_log.py - persistent sent-alert history",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 149-151, 186",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "indodax_api",
+      "label": "indodax_api.py - private Indodax TAPI client",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 145-151, 201, 233-236",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "config",
+      "label": "config.py - static defaults / env overrides",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 145-151, 162, 233-236",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "utils",
+      "label": "utils.py - logging, session, formatting helpers",
+      "file_type": "code",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 145-151, 163, 149",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "claude_md_credential_isolation",
+      "label": "Credential Isolation: indodax_api kept parallel to and never imports cloud_sync/settings_store",
+      "file_type": "rationale",
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 146-151, 233-236",
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    }
+  ],
+  "edges": [
+    {
+      "source": "claude_md",
+      "target": "cloud_sync",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "line 165",
+      "weight": 1.0
+    },
+    {
+      "source": "cloud_sync",
+      "target": "config",
+      "relation": "shares_data_with",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 149-150, 165, 233-234",
+      "weight": 1.0
+    },
+    {
+      "source": "cloud_sync",
+      "target": "utils",
+      "relation": "shares_data_with",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 149-150, 165",
+      "weight": 1.0
+    },
+    {
+      "source": "settings_store",
+      "target": "cloud_sync",
+      "relation": "calls",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 150-151, 165",
+      "weight": 1.0
+    },
+    {
+      "source": "alert_log",
+      "target": "cloud_sync",
+      "relation": "calls",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 150-151, 165",
+      "weight": 1.0
+    },
+    {
+      "source": "cloud_sync",
+      "target": "settings_store",
+      "relation": "shares_data_with",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 150-151, 165, 233-234",
+      "weight": 1.0
+    },
+    {
+      "source": "cloud_sync",
+      "target": "alert_log",
+      "relation": "shares_data_with",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 150-151, 165",
+      "weight": 1.0
+    },
+    {
+      "source": "claude_md_credential_isolation",
+      "target": "indodax_api",
+      "relation": "rationale_for",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 146-151",
+      "weight": 1.0
+    },
+    {
+      "source": "claude_md_credential_isolation",
+      "target": "cloud_sync",
+      "relation": "rationale_for",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 146-151",
+      "weight": 1.0
+    },
+    {
+      "source": "claude_md_credential_isolation",
+      "target": "settings_store",
+      "relation": "rationale_for",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 146-151",
+      "weight": 1.0
+    },
+    {
+      "source": "claude_md_credential_isolation",
+      "target": "config",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 233-236",
+      "weight": 1.0
+    },
+    {
+      "source": "cloud_sync",
+      "target": "out_migrate",
+      "relation": "semantically_similar_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.65,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md",
+      "source_location": "lines 164-165",
+      "weight": 1.0
+    }
+  ],
+  "hyperedges": [
+    {
+      "id": "google_drive_sync_credential_boundary",
+      "label": "Google Drive Sync vs Credential Isolation Boundary",
+      "nodes": [
+        "cloud_sync",
+        "settings_store",
+        "alert_log",
+        "indodax_api"
+      ],
+      "relation": "participate_in",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "C:\\Users\\greendasr\\Documents\\ai\\indodax-ews\\CLAUDE.md"
+    }
+  ],
+  "input_tokens": 78329,
+  "output_tokens": 0
+}

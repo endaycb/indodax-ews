@@ -22,7 +22,7 @@ import auto_trade
 import fomo_sim
 import fomo_history
 import paper_trade
-from scanner import Scanner
+from scanner import Scanner, pair_volume_24h
 from telegram import TelegramNotifier
 from utils import get_logger
 
@@ -294,8 +294,11 @@ class Engine:
                 continue
             # Di mode bayangan, pakai uji "new entry" yang SAMA dengan auto_trade
             # — kalau simulasinya membeli pada event yang berbeda, angkanya tidak
-            # menjawab pertanyaan "apa yang akan dilakukan bot itu".
-            if shadow and fomo_history.is_scanning(sig.pair_key):
+            # menjawab pertanyaan "apa yang akan dilakukan bot itu". Termasuk saat
+            # auto_trade dibolehkan beli berulang: bayangannya harus ikut berulang,
+            # bukan tetap sekali per pump.
+            if (shadow and not auto_trade.repeat_buy_enabled()
+                    and fomo_history.is_scanning(sig.pair_key)):
                 continue
             # spread_pct sudah diukur saat cek depth di _run_scan (-1 = gagal ukur).
             sp = getattr(sig, "spread_pct", -1.0)
@@ -419,26 +422,43 @@ class Engine:
     # menyentuh API privat Indodax.
     # ------------------------------------------------------------------ #
     def _maybe_auto_trade(self, signals) -> None:
-        """Beli tiap pump NEW ENTRY yang coin-nya belum dipegang.
+        """Beli pump yang coin-nya belum dipegang.
 
         Dipanggil SEBELUM `_maybe_track_fomo_history`, jadi `is_scanning()` di
         sini masih menjawab pertanyaan "apakah pump ini baru?" — begitu fungsi
         itu jalan, jawabannya selalu True dan tidak ada yang pernah dibeli.
+        Urutan itu tetap wajib selama `repeat_buy` masih bisa dimatikan.
+
+        Dua mode, lihat config.AUTO_TRADE_REPEAT_BUY:
+          * repeat_buy OFF (default) — hanya pump NEW ENTRY (belum punya event
+            "scanning"). Satu pembelian per pump.
+          * repeat_buy ON — tiap deteksi pump boleh membeli, asal coin-nya tidak
+            sedang dipegang. Guard `holding()` di auto_trade yang membatasi,
+            bukan uji new-entry ini.
         """
         if not auto_trade.active():
             return
+        repeat = auto_trade.repeat_buy_enabled()
         for sig in signals or []:
             if not getattr(sig, "is_fomo", False):
                 continue
             # Pump ulang selagi event lama masih dilacak = bukan new entry.
-            if fomo_history.is_scanning(sig.pair_key):
+            if not repeat and fomo_history.is_scanning(sig.pair_key):
                 continue
             sp = getattr(sig, "spread_pct", -1.0)
+            dep = getattr(sig, "depth_idr", -1.0)
             try:
                 res = auto_trade.on_new_pump(
                     sig.pair_key, sig.display, sig.price,
                     fomo_pct=sig.fomo_pct, fomo_vol_mult=sig.fomo_vol_mult,
                     spread_pct=(sp if sp >= 0 else None),
+                    # Volume 24 jam dari cache scanner (diisi tiap fetch_pairs),
+                    # bukan request baru. 0.0 berarti pair belum pernah ter-fetch
+                    # -> None, supaya auto_trade fail-closed dan bukan membaca
+                    # "belum ter-fetch" sebagai "volumenya nol".
+                    vol_idr=(pair_volume_24h(sig.pair_key) or None),
+                    # -1 = depth tidak pernah diukur untuk sinyal ini (bukan nol).
+                    depth_idr=(dep if dep >= 0 else None),
                 )
             except Exception as exc:  # noqa: BLE001 - order gagal ≠ scan gagal
                 log.exception("Auto-trade %s gagal: %s", sig.display, exc)
@@ -609,6 +629,20 @@ class Engine:
             lines.append(f"{arrow} <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}% 24j)")
         return "\n".join(lines)
 
+    def movers_text(self) -> str:
+        """Top gainer/loser 24 jam untuk command /movers."""
+        data = self.top_movers()
+        gainers, losers = data.get("gainers", []), data.get("losers", [])
+        if not gainers and not losers:
+            return "📊 Data top movers belum tersedia."
+        lines = ["📊 <b>Top Movers 24 Jam</b>", "\n<b>Gainer:</b>"]
+        for r in gainers[:5]:
+            lines.append(f"🟢 <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}%)")
+        lines.append("\n<b>Loser:</b>")
+        for r in losers[:5]:
+            lines.append(f"🔴 <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}%)")
+        return "\n".join(lines)
+
     # ------------------------------------------------------------------ #
     def status(self) -> dict:
         from utils import api_stats
@@ -618,6 +652,10 @@ class Engine:
             "last_scan_ts": self.last_scan_ts,
             "last_duration": round(self.last_duration, 1),
             "last_pairs": self.last_pairs,
+            # Sejak universe scan diperluas, "dipantau" dan "benar-benar discan
+            # siklus ini" berbeda: tier inti discan tiap siklus, tier luas
+            # bergilir, dan radar menyisipkan yang sedang bergerak.
+            "last_scan_info": dict(getattr(self._scanner, "last_scan_info", {}) or {}),
             "last_sent": self.last_sent,
             "total_sent": self.total_sent,
             "total_scans": self.total_scans,

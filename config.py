@@ -89,9 +89,47 @@ DEFAULT_FAVORITES: List[str] = ["br_idr", "ondo_idr", "near_idr", "nxa_idr", "xr
 # Batasi jumlah candle yang diambil per timeframe.
 CANDLE_LOOKBACK: int = _get_int("EWS_CANDLE_LOOKBACK", 320)
 
-# Skip pair yang volume 24 jam-nya (dalam quote/IDR) terlalu kecil agar tidak
-# menganalisa koin ilikuid yang mudah dimanipulasi.
+# Ambang likuiditas "layak DITRADINGKAN": dipakai gate alert & tier inti scan.
+# BUKAN lagi batas universe scan — lihat SCAN_MIN_VOLUME_IDR di bawah.
 MIN_QUOTE_VOLUME_24H: float = _get_float("EWS_MIN_VOLUME_IDR", 500_000_000.0)
+
+# --- Universe scan vs universe tradable ------------------------------------ #
+# Dulu satu angka (MIN_QUOTE_VOLUME_24H) merangkap dua peran yang berbeda:
+# "layak ditradingkan" DAN "layak diawasi". Efeknya terukur di log sendiri —
+# 35 dari 503 pair yang discan, dan 6 dari 14 pump terakhir terjadi di coin
+# yang volumenya masih di bawah ambang SEBELUM pump (CTSI 36 jt, ACE 17 jt,
+# PRCL 13 jt). Coin itu baru terlihat setelah pump-nya sendiri menaikkan
+# volume, jadi tidak mungkin dialert lebih awal.
+#
+# Sekarang dipisah: ambang di bawah menentukan siapa yang DIAWASI (jauh lebih
+# longgar), sementara MIN_QUOTE_VOLUME_24H tetap menjadi ambang tier inti dan
+# gate likuiditas saat alert hendak dikirim. Menonton tidak berbiaya risiko;
+# menradingkan iya.
+#
+# 2026-08-10: diperketat balik ke 500jt (disamakan dengan MIN_QUOTE_VOLUME_24H)
+# atas permintaan user — sejak dilonggarkan ke 50jt pada 7 Ags, universe scan
+# melebar ~40 -> 124/505 pair dan coin super-tipis (mis. NFP/IDR vol 361jt,
+# C98/IDR vol 100jt) mulai membunyikan is_fomo dari lonjakan rasio volume
+# terhadap SMA-nya sendiri yang juga kecil, bukan pump bervolume nyata —
+# balik ke kondisi 2-3 Ags saat pump jarang tapi selalu di coin yang sudah
+# likuid. Trade-off yang disengaja: blind spot pump di coin yang BARU
+# menembus 500jt saat pump-nya sendiri (CTSI/ACE/PRCL, lihat catatan di atas)
+# terbuka lagi. Naikkan EWS_SCAN_MIN_VOLUME_IDR bila ingin melonggarkan lagi.
+SCAN_MIN_VOLUME_IDR: float = _get_float("EWS_SCAN_MIN_VOLUME_IDR", 500_000_000.0)
+
+# Universe yang lebih luas tidak muat discan seluruhnya tiap siklus (±0,8 detik
+# per pair). Pembagiannya:
+#   - tier INTI  (vol >= MIN_QUOTE_VOLUME_24H) : discan TIAP siklus.
+#   - promosi radar                            : ikut siklus ini juga.
+#   - tier LUAS  (sisanya)                     : bergilir, N pair per siklus.
+# Radar-lah jalur cepat untuk tier luas; giliran di bawah cuma jaring pengaman
+# supaya tiap pair tetap kena indikator penuh secara berkala.
+SCAN_EXTENDED_SLICE: int = _get_int("EWS_SCAN_EXTENDED_SLICE", 16)
+
+# Daftar pair di-refresh sesering ini. Dulu 1800 detik hard-coded: coin yang
+# volumenya baru menembus ambang harus menunggu sampai 30 menit sebelum boleh
+# discan sama sekali — telat tambahan di atas telat yang sudah ada.
+PAIR_REFRESH_SECONDS: int = _get_int("EWS_PAIR_REFRESH", 300)
 
 # Skip pair yang harga terakhirnya (dalam IDR) di bawah angka ini — micro-price
 # coin (mis. harga Rp 0,0001x) rentan noise persentase & sering ilikuid.
@@ -224,6 +262,91 @@ FOMO_SLOW_VOL_MULT: float = _get_float("EWS_FOMO_SLOW_VOL_MULT", 1.5)
 # bersifat time-sensitive). File & cooldown sendiri.
 FOMO_CACHE_FILE: str = os.getenv("EWS_FOMO_CACHE_FILE", os.path.join(CACHE_DIR, "cache_fomo.json"))
 FOMO_COOLDOWN_SECONDS: int = _get_int("EWS_FOMO_COOLDOWN", 15 * 60)  # 15 menit
+
+# --- Tingkat EARLY: peringatan pump lebih dini ----------------------------- #
+# Ambang FOMO di atas (+6%/15 menit) menurut definisinya baru berbunyi setelah
+# 6% terjadi — terukur, median pump sudah naik 7,3% saat alertnya keluar.
+# Tingkat ini berbunyi di separuh jalan. Karena FOMO_AS_SELL_SIGNAL membuat
+# pesannya berupa PERINGATAN "jangan dikejar", peringatan yang lebih awal
+# justru lebih berguna, bukan lebih berisiko: makin dini pembaca tahu, makin
+# kecil kerugian mengejarnya.
+#
+# ⚠️ EARLY SENGAJA TIDAK MENYALAKAN `Signal.is_fomo`. Flag itu memicu
+# `auto_trade` (UANG SUNGGUHAN), `fomo_history.start_scan()`, auto-buy
+# `fomo_sim`, `paper_trade`, dan `FOMO_BLOCK_BUY` — dan `backtest.py`
+# mereplikasi ambang "full"-nya untuk mendefinisikan entry set tiap ablation.
+# Menyalakan is_fomo di +3% akan diam-diam mengubah semuanya sekaligus:
+# bot membeli pump setengah matang, dan tiap angka historis bergeser tanpa
+# satu baris pun berubah di modul-modul itu. EARLY murni kanal peringatan;
+# `is_fomo_early` yang menyala, dan hanya `format_fomo_alert` yang membacanya.
+FOMO_EARLY_ENABLED: bool = os.getenv("EWS_FOMO_EARLY", "1") == "1"
+FOMO_EARLY_PRICE_PCT: float = _get_float("EWS_FOMO_EARLY_PRICE_PCT", 3.0)
+FOMO_EARLY_VOLUME_MULT: float = _get_float("EWS_FOMO_EARLY_VOL_MULT", 2.0)
+FOMO_EARLY_CACHE_FILE: str = os.getenv(
+    "EWS_FOMO_EARLY_CACHE_FILE", os.path.join(CACHE_DIR, "cache_fomo_early.json")
+)
+FOMO_EARLY_COOLDOWN_SECONDS: int = _get_int("EWS_FOMO_EARLY_COOLDOWN", 20 * 60)
+
+# --- Deteksi AKUMULASI (pra-pump) ------------------------------------------ #
+# Satu-satunya detektor di sistem ini yang berbunyi SEBELUM harga bergerak:
+# volume masuk deras sementara harga masih diam. Semua detektor lain (skoring
+# teknikal maupun FOMO) mensyaratkan gerak harga yang sudah terjadi, sehingga
+# tidak satu pun bisa, secara prinsip, memperingatkan lebih awal dari ini.
+#
+# Syarat "harga masih diam" diuji di DUA jendela. Tanpa jendela lambat, dataran
+# datar di PUNCAK sebuah pump lolos sebagai "akumulasi" — volume masih tinggi,
+# harga berhenti naik — yang justru kebalikan dari maksudnya.
+#
+# DETEKSI dan PENGIRIMAN digerbangi terpisah. `ACCUM_NOTIFY` default MATI:
+# karena kanal ini menebak sebelum harga bergerak, "volume masuk + harga diam"
+# terpenuhi terus-menerus di ~500 pair tanpa berujung pump, jadi sebagai alert
+# Telegram ia lebih banyak berisik daripada isi. Deteksinya sendiri tetap
+# menyala — hasilnya tampil di dashboard dan tercatat di app.log, sehingga
+# pertanyaan "apakah akumulasi benar-benar mendahului pump?" masih bisa
+# dijawab dengan data, bukan dengan mematikan pengamatannya.
+ACCUM_ENABLED: bool = os.getenv("EWS_ACCUM_ENABLED", "1") == "1"
+ACCUM_NOTIFY: bool = os.getenv("EWS_ACCUM_NOTIFY", "0") == "1"    # kirim ke Telegram?
+ACCUM_VOL_MULT: float = _get_float("EWS_ACCUM_VOL_MULT", 2.0)     # volume >= Nx SMA
+ACCUM_MAX_PRICE_PCT: float = _get_float("EWS_ACCUM_MAX_PRICE_PCT", 2.0)   # jendela cepat
+ACCUM_MAX_SLOW_PCT: float = _get_float("EWS_ACCUM_MAX_SLOW_PCT", 5.0)     # jendela lambat
+ACCUM_RSI_MAX: float = _get_float("EWS_ACCUM_RSI_MAX", 70.0)      # sudah panas = bukan akumulasi
+ACCUM_CACHE_FILE: str = os.getenv(
+    "EWS_ACCUM_CACHE_FILE", os.path.join(CACHE_DIR, "cache_accum.json")
+)
+ACCUM_COOLDOWN_SECONDS: int = _get_int("EWS_ACCUM_COOLDOWN", 45 * 60)
+
+# --- Pra-alert: watchlist yang skornya MENANJAK ---------------------------- #
+# Terukur dari log: 2.366 slot watchlist (level 0) berbanding 23 slot level >= 1
+# dalam 1.584 scan. Artinya 99% deteksi awal berhenti di dashboard dan tidak
+# pernah sampai ke Telegram — sinyal dininya ADA, cuma tidak dikirim.
+#
+# Mengirim semuanya jelas mustahil (banjir). Yang dikirim hanya kandidat yang
+# skornya NAIK beberapa scan berturut-turut: arah perubahan skor membedakan
+# setup yang sedang matang dari yang sekadar menggantung di angka yang sama
+# berjam-jam. Ini peringatan dini, BUKAN ajakan masuk — gate-nya tidak lolos,
+# dan pesannya menyebut gate mana yang belum lolos.
+PREALERT_ENABLED: bool = os.getenv("EWS_PREALERT_ENABLED", "1") == "1"
+PREALERT_SCORE: int = _get_int("EWS_PREALERT_SCORE", 75)      # ambang minimum
+PREALERT_RISE_SCANS: int = _get_int("EWS_PREALERT_RISE_SCANS", 2)  # naik N scan berturut
+PREALERT_MIN_DELTA: int = _get_int("EWS_PREALERT_MIN_DELTA", 3)    # total kenaikan skor
+PREALERT_CACHE_FILE: str = os.getenv(
+    "EWS_PREALERT_CACHE_FILE", os.path.join(CACHE_DIR, "cache_prealert.json")
+)
+PREALERT_COOLDOWN_SECONDS: int = _get_int("EWS_PREALERT_COOLDOWN", 45 * 60)
+
+# --- Radar pasar (radar.py) ------------------------------------------------ #
+# Pra-saring 505 pair dari `summaries` yang sudah di-fetch. Nol request
+# tambahan. Ambangnya dinyatakan sebagai LAJU (per menit) supaya tidak berubah
+# arti saat jeda antar-snapshot bergeser. Radar hanya MEMPROMOSIKAN pair ke
+# scan penuh — ia tidak pernah mengirim alert (lihat docstring radar.py).
+RADAR_ENABLED: bool = os.getenv("EWS_RADAR_ENABLED", "1") == "1"
+RADAR_MIN_GAP_SECONDS: float = _get_float("EWS_RADAR_MIN_GAP", 20.0)
+RADAR_MIN_VOL_IDR: float = _get_float("EWS_RADAR_MIN_VOL_IDR", 10_000_000.0)
+RADAR_PRICE_PCT_PER_MIN: float = _get_float("EWS_RADAR_PRICE_PCT", 1.0)
+RADAR_VOL_SURGE_IDR: float = _get_float("EWS_RADAR_VOL_SURGE_IDR", 75_000_000.0)
+RADAR_ACCUM_VOL_IDR: float = _get_float("EWS_RADAR_ACCUM_VOL_IDR", 50_000_000.0)
+RADAR_ACCUM_PRICE_PCT: float = _get_float("EWS_RADAR_ACCUM_PRICE_PCT", 1.0)
+RADAR_MAX_PROMOTE: int = _get_int("EWS_RADAR_MAX_PROMOTE", 12)
 
 # --- Arah sinyal FOMO: JUAL/HINDARI, bukan BELI ---------------------------- #
 # Diukur atas 4.170 event pump (148 pair, 60 hari, ~2,5 juta bar 5m). Imbal
@@ -433,10 +556,92 @@ MAX_SPREAD_PCT: float = _get_float("EWS_MAX_SPREAD_PCT", 3.0)
 # kecil — ambang 1,0% dipilih dari aritmetika breakeven (0,6% fee + 1,0% spread
 # = 1,6% breakeven, masih di bawah kemenangan tipikal), bukan dari 9 trade itu.
 # Bisa diubah runtime lewat dashboard (`fomo_max_spread_pct`).
-FOMO_MAX_SPREAD_PCT: float = _get_float("EWS_FOMO_MAX_SPREAD_PCT", 1.0)
+#
+# 2026-08-10: 1,0 → 2,0. Diukur ulang atas 220 pump 4-10 Ags (grouping coin×hari,
+# high 24 jam dari candle 5m asli): spread ≤1,0% memberi 50,8% hit +10% (n=59),
+# sementara ≤2,0% memberi 56,5% (n=85) — memotong di 1% membuang pump bagus tanpa
+# membuang yang jelek. Aritmetika breakeven di atas tetap benar untuk SATU trade;
+# yang salah adalah memakainya sebagai ambang SELEKSI, karena spread rapat juga
+# menyaring keluar pump yang bergerak paling jauh.
+FOMO_MAX_SPREAD_PCT: float = _get_float("EWS_FOMO_MAX_SPREAD_PCT", 2.0)
 # Kedalaman buku minimum khusus FOMO — lebih tinggi dari ambang umum karena
 # pump menarik peserta lain ke buku yang sama pada saat yang sama.
-FOMO_MIN_DEPTH_IDR: float = _get_float("EWS_FOMO_MIN_DEPTH_IDR", 50_000_000.0)
+#
+# 2026-08-10: 50jt → 20jt (= ambang umum, jadi gate khusus FOMO ini efektif mati).
+# Pada 220 pump yang sama, depth ≥50jt memberi 43,1% vs baseline 40,5% — tidak
+# diskriminatif, tapi memotong sepertiga populasi. Gate umum MIN_ORDERBOOK_DEPTH_IDR
+# tetap berlaku, jadi buku yang benar-benar kosong masih tertahan.
+FOMO_MIN_DEPTH_IDR: float = _get_float("EWS_FOMO_MIN_DEPTH_IDR", 20_000_000.0)
+
+# --- Seleksi alert FOMO: kembalikan perilaku 2-3 Ags 2026 ------------------ #
+# Dua ambang di atas dulu MENAHAN kirim, lalu diubah jadi sekadar dilaporkan di
+# dalam pesan (kasus COW/IDR, 4 Ags). Sendirian perubahan itu nyaris tak terasa:
+# pada 2-3 Ags gate likuiditas cuma membungkam 1 alert dari 32, karena universe
+# saat itu (~39 pair, semuanya vol ≥ MIN_QUOTE_VOLUME_24H) memang sudah likuid.
+# Yang membuatnya merusak adalah 7-8 Ags, saat SCAN_MIN_VOLUME_IDR melebarkan
+# universe ke 505 pair: jaring pengamannya sudah dilepas tiga hari sebelum
+# banjir yang seharusnya ia tahan datang.
+#
+# Terukur per hari (alert_history + high 24 jam dari candle):
+#   2-6 Ags  45 dari 65 pair (69%) tembus +10%, high=0% cuma 1,5%
+#   7-9 Ags  43 dari 128 (34%), high=0% 30%   (p = 3,5e-06)
+#
+# Dua flag ini menyaring di lapisan KIRIM, bukan di `_detect_fomo` dan bukan di
+# universe scan. Deteksi tetap berjalan penuh, jadi `fomo_history`, `paper_trade`
+# dan `alert_log` tetap merekam seluruh pump — termasuk yang tidak dibunyikan.
+# Itu yang membuat efek kedua flag ini bisa diukur belakangan, bukan sekadar
+# dirasakan. Matikan keduanya untuk kembali ke perilaku 7 Ags ke atas.
+FOMO_GATE_LIQUIDITY: bool = os.getenv("EWS_FOMO_GATE_LIQUIDITY", "1") == "1"
+# Hanya pair tier INTI (vol 24j ≥ MIN_QUOTE_VOLUME_24H) yang boleh membunyikan
+# alert FOMO. Tier luas & promosi radar tetap DISCAN — sumber utama kohort
+# "high = 0%" ada di sana (8 Ags: 16 dari 52 pair yang dialert harganya < Rp50,
+# dan 2/3 coin di bawah Rp10 high-nya persis 0% karena satu tick saja sudah
+# belasan persen), tapi temuannya sekarang berhenti di dashboard/riwayat.
+FOMO_ALERT_CORE_ONLY: bool = os.getenv("EWS_FOMO_ALERT_CORE_ONLY", "1") == "1"
+
+# --- Band harga coin untuk alert FOMO (0 = mati) --------------------------- #
+# Prediktor terkuat dari semua yang diukur, dan satu-satunya yang bercakupan
+# penuh di seluruh data. Terukur pada 845 pump 3-10 Ags (hit = high 24 jam
+# mencapai +10%):
+#     < Rp10   22,9%      Rp200-1k   67,3%
+#     Rp10-50  33,9%      Rp1k-10k   57,9%
+#     Rp50-200 44,8%      > Rp10k    37,2%
+#
+# BATAS BAWAH punya sebab mekanis, bukan sekadar korelasi: tick size. Di harga
+# Rp3 satu tick = Rp1 = 33%, jadi harga TIDAK BISA naik sedikit — dan
+# indodax_api.round_price membulatkan target jual ke ATAS, sehingga limit sell
+# "+10%" pada coin Rp3 sesungguhnya baru terisi di +33%. Itu sebabnya dua
+# pertiga coin di bawah Rp10 tercatat high persis 0%.
+#
+# BATAS ATAS murni empiris — tidak ada mekanisme di baliknya, dan sampelnya
+# jauh lebih kecil. Ini bagian pertama yang harus dilonggarkan (naikkan ke 1500
+# atau 0) kalau alert terasa terlalu jarang; jangan sentuh batas bawah dulu.
+#
+# Efek gabungan dengan dua gate di atas, diukur pada SELURUH deteksi 7-10 Ags
+# (n=451, periode terburuk — 132 pump/hari, hit dasar 37,3%):
+#     2 gate saja          n=55  52,7%  (CI90 42-64%)  ~16 alert/hari
+#     + band 300-1500      n=28  75,0%  (CI90 61-89%)  ~8 alert/hari
+#     + band 300-800       n=14  85,7%  (CI90 71-100%) ~4 alert/hari
+# Diuji ulang di 3-6 Ags (periode & sumber data yang TIDAK dipakai mencari
+# filter): band 300-800 -> 82,4% (n=85), band 300-1500 -> 85,1% (n=121).
+#
+# Peringatan yang jujur: n pada konfigurasi paling ketat kecil (14-28), jadi
+# batas bawah selang kepercayaannya masih 61-71%. Angka 85% adalah titik
+# tengah, bukan jaminan.
+#
+# 2026-08-10: BATAS ATAS 800 → 1500, persis pelonggaran yang dianjurkan di atas.
+# Diukur ulang atas 220 pump 4-10 Ags dengan metode yang lebih ketat dari
+# pengukuran sebelumnya (grouping coin×hari supaya satu pump beruntun tidak
+# dihitung 9 kali, high 24 jam dari candle 5m asli, bukan `peak` posisi simulasi
+# yang berhenti tercatat begitu trailing-stop menutup):
+#     setelan lama (300-800, spread<=1,0, depth>=50jt)   n=13  61,5%  ~1,9/hari
+#     setelan baru (300-1500, spread<=2,0, depth>=20jt)  n=31  71,0%  ~4,4/hari
+# Dicari di 4-7 Ags lalu diuji di 8-10 Ags: 71,0% vs 71,0% — tidak ada satu hari
+# pun yang menyeret rata-rata. Pelonggaran ini menaikkan hit-rate DAN jumlah
+# alert sekaligus, jadi ketatnya setelan lama memang merugikan diri sendiri.
+# n=31 -> CI90 58-84%: 71% titik tengah, bukan jaminan.
+FOMO_ALERT_MIN_PRICE: float = _get_float("EWS_FOMO_ALERT_MIN_PRICE", 300.0)
+FOMO_ALERT_MAX_PRICE: float = _get_float("EWS_FOMO_ALERT_MAX_PRICE", 1500.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -506,7 +711,82 @@ AUTO_TRADE_ORDER_TYPE: str = os.getenv("EWS_AUTO_TRADE_ORDER_TYPE", "market").lo
 AUTO_TRADE_SLIP_PCT: float = _get_float("EWS_AUTO_TRADE_SLIP", 0.3)  # hanya utk order_type=limit
 # Lewati pembelian bila spread order book melebihi ini (0 = jangan pernah
 # lewati, sesuai aturan "selalu buy"). Tersedia bila suatu saat mau direm.
-AUTO_TRADE_MAX_SPREAD_PCT: float = _get_float("EWS_AUTO_TRADE_MAX_SPREAD", 0.0)
+#
+# 2026-08-10: 1,0 -> 2,0, disamakan dengan FOMO_MAX_SPREAD_PCT. Alasannya sama
+# dengan yang di sana: pada 220 pump 4-10 Ags, spread <=1,0% memberi 50,8% hit
+# +10% (n=59) sedangkan <=2,0% memberi 56,5% (n=85) — memotong di 1% membuang
+# pump bagus tanpa membuang yang jelek.
+AUTO_TRADE_MAX_SPREAD_PCT: float = _get_float("EWS_AUTO_TRADE_MAX_SPREAD", 2.0)
+# Kedalaman buku order minimum untuk boleh MEMBELI (0 = mati). Sebelumnya
+# auto_trade sama sekali tidak punya saringan depth — celah nyata, bukan
+# pilihan: bot bisa mengirim market buy ke buku yang praktis kosong lalu
+# terisi jauh di atas harga sinyal. Disamakan dengan MIN_ORDERBOOK_DEPTH_IDR
+# (gate umum) dan FOMO_MIN_DEPTH_IDR, bukan angka baru.
+#
+# Fail-closed seperti guard volume & saldo: depth tidak terukur -> TIDAK beli.
+AUTO_TRADE_MIN_DEPTH_IDR: float = _get_float("EWS_AUTO_TRADE_MIN_DEPTH", 20_000_000.0)
+# Boleh beli pair yang SAMA berulang kali dalam satu pump?
+#
+# OFF (default) = aturan lama: hanya pump "new entry" (pair belum punya event
+# "scanning" di fomo_history). Satu pembelian per pump, apa pun yang terjadi
+# sesudahnya.
+# ON = beli lagi tiap kali pump terdeteksi, ASAL coin-nya tidak sedang dipegang
+# (guard `holding()` dari saldo Indodax tetap berlaku penuh). Polanya jadi
+# beli -> target +margin% terisi -> boleh beli lagi.
+#
+# Terukur pada 165 alert 4-10 Ags 2026 (modal Rp100rb/beli, target +10%, jual
+# limit maker, biaya penuh, jendela saringan 300-1500/spread<=2,0/depth>=20jt):
+#     OFF : 35 beli, 26 terisi, 9 menggantung -> P&L total +Rp30.910
+#     ON  : 63 beli, 52 terisi, 11 menggantung -> P&L total +Rp165.058
+# Posisi menggantung hampir tidak bertambah (9 -> 11) karena alert susulan
+# justru muncul saat pump memang sedang berjalan: hit +10% per notifikasi naik
+# dari 64,3% (alert ke-1) ke 89,6% (alert ke-5+).
+#
+# Entry-dari-alert terisi 81,2% vs entry di waktu ACAK 70,4% (+10,8pp), jadi
+# sinyalnya menambah sesuatu di atas gerak pasar. TAPI angka absolutnya berasal
+# dari 7 hari pasar NAIK, dan struktur P&L-nya rapuh secara bawaan: untung
+# dibatasi +10%, rugi tidak dibatasi apa pun (tidak ada SL, lihat di bawah).
+# Bila win-rate turun dari ~81% ke ~70%, totalnya berbalik negatif.
+#
+# Stop-loss sudah diuji dan JUSTRU merusak — coin-coin ini gerak hariannya
+# 26-28%, jadi stop 10-15% cuma memanen derau lalu harganya pulih dan tembus
+# target: SL 10% -> -Rp40.820, SL 15% -> -Rp68.522, tanpa SL -> +Rp165.058.
+# Itu membenarkan desain "tanpa SL" yang sudah ada, bukan membatalkannya.
+AUTO_TRADE_REPEAT_BUY: bool = os.getenv("EWS_AUTO_TRADE_REPEAT_BUY", "0") == "1"
+
+# --- Saringan pump yang layak DIBELI --------------------------------------- #
+# Cerminan dari FOMO_ALERT_MIN_PRICE/MAX_PRICE + FOMO_ALERT_CORE_ONLY, tapi
+# untuk jalur UANG. Sengaja knob sendiri, bukan membaca setting alert: yang
+# satu memutuskan apa yang mengganggu Telegram, yang satu lagi memutuskan apa
+# yang dibeli — menyatukannya berarti melonggarkan notifikasi ikut
+# melonggarkan pembelian, diam-diam.
+#
+# Perlu ada karena gate alert TIDAK menahan pembelian: `engine._maybe_auto_trade`
+# membaca `sig.is_fomo` langsung, bukan "apakah alertnya jadi dikirim".
+# Tanpa ini bot tetap membeli persis pump yang alertnya baru saja kita tahan.
+#
+# Angkanya dari pengukuran yang sama (845 pump 3-10 Ags, hit = high 24 jam
+# tembus +10%): band Rp300-800 -> 85,7% pada seluruh deteksi 7-10 Ags (n=14)
+# dan 82,4% pada 3-6 Ags (n=85). Batas bawah punya sebab mekanis (tick size:
+# di Rp3 satu tick = 33%, dan round_price membulatkan target jual ke ATAS,
+# jadi "+10%" baru terisi di +33%); batas atas murni empiris.
+#
+# 2026-08-10: batas atas 800 -> 1500, disamakan dengan FOMO_ALERT_MAX_PRICE.
+# Bukan karena knob-nya digabung — keduanya tetap terpisah, dan alasan di atas
+# tetap berlaku — tapi karena keduanya kebetulan menunjuk angka yang sama
+# setelah diukur ulang dengan metode yang lebih ketat (grouping coin x hari,
+# high 24 jam dari candle 5m asli). Pada simulasi beli-jual 4-10 Ags, menaikkan
+# batas ini dari 800 ke 1500 mengubah P&L total dari +Rp141.917 ke +Rp165.058
+# dengan posisi menggantung nyaris sama (10 -> 11).
+#
+# PERINGATAN: batas atas TETAP tanpa mekanisme dan p-nya 0,121 (belum terbukti
+# beda dari tanpa plafon). Ini parameter paling rapuh di seluruh konfigurasi.
+AUTO_TRADE_MIN_PRICE: float = _get_float("EWS_AUTO_TRADE_MIN_PRICE", 300.0)
+AUTO_TRADE_MAX_PRICE: float = _get_float("EWS_AUTO_TRADE_MAX_PRICE", 1500.0)
+# Volume 24 jam minimum coin yang boleh dibeli (0 = mati). Default disamakan
+# dengan MIN_QUOTE_VOLUME_24H — ambang "cukup likuid untuk ditradingkan" yang
+# sudah dipakai tier inti, bukan angka baru.
+AUTO_TRADE_MIN_VOL_IDR: float = _get_float("EWS_AUTO_TRADE_MIN_VOL", MIN_QUOTE_VOLUME_24H)
 # Ambang "masih dianggap memegang coin" dalam IDR. Sisa debu dari penjualan
 # sebelumnya (pembulatan qty ke `volume_precision`, sisa jual manual, airdrop
 # receh) tidak boleh memblokir sebuah pair selamanya.

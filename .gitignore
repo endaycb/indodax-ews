@@ -1,0 +1,73 @@
+# --- Output runtime (semua file yang DIPRODUKSI aplikasi) ---
+# out/log   = app.log + rotasi harian
+# out/alert = alert_history.json, arsip harian, checkpoint per jam
+# out/cache = cache anti-spam (alert teknikal + FOMO)
+# out/state = fomo_sim.json, fomo_scan_history.json
+# out/daily = summary harian per coin
+out/
+
+# --- Secrets / runtime config (JANGAN di-commit) ---
+# settings.json berisi bot_token & chat_id Telegram. SENGAJA di root (bukan
+# out/), karena ini konfigurasi user — hapus out/ untuk reset data tidak boleh
+# ikut menghapus kredensial.
+settings.json
+# service_account.json = private key Google Drive service account (RAHASIA)
+service_account.json
+# indodax_api.json = API key + secret Indodax untuk auto-trade (SANGAT RAHASIA:
+# bisa mengirim order). SENGAJA file terpisah, bukan di settings.json, karena
+# settings.json ikut diunggah ke Google Drive oleh cloud_sync.
+indodax_api.json
+# cred.txt = kredensial lain (RAHASIA)
+cred.txt
+.env
+*.env
+
+# --- Sisa lokasi lama (pra-migrasi ke out/) ---
+logs/
+*.log
+cache_alerts.json
+cache_fomo.json
+alert_history*.json
+fomo_sim.json
+fomo_scan_history.json
+# sisa tempfile atomic-write yang gagal
+.alertcache_*
+.alertlog_*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Virtual envs ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Claude Code local ---
+.claude/settings.local.json
+
+# --- Graphify regenerable cache ---
+graphify-out/cache/
+
+# --- Backtest disk cache (regenerable, lihat backtest.py) ---
+.bt_cache/
+
+# --- Artefak sementara Google Drive Desktop (bukan bagian project) ---
+.tmp.driveupload/

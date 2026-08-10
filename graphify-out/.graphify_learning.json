@@ -1,0 +1,86 @@
+{
+  "generated_at": "2026-08-02T10:55:06.278602+00:00",
+  "nodes": {
+    "engine_engine": {
+      "code_fingerprint": "55d1dc80fbba8695d47b1dac1789e137bb45fc2a09d7e12031fdf4715a31287d",
+      "label": "Engine",
+      "last": "2026-08-02T10:54:58.376877+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-02T10:54:58.376877+00:00",
+          "outcome": "useful",
+          "q": "Why does format_idr() connect Pump History Tracking to 7 other communities?"
+        }
+      ],
+      "score": 0.999997887,
+      "source_file": "engine.py",
+      "status": "tentative",
+      "uses": 1
+    },
+    "scanner_scanner": {
+      "code_fingerprint": "0b887cde1b29359198ccfb4fd353efafaf35c41d54710e9398fe7a72ffbfe9f5",
+      "label": "Scanner",
+      "last": "2026-08-02T10:54:58.376877+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-02T10:54:58.376877+00:00",
+          "outcome": "useful",
+          "q": "Why does format_idr() connect Pump History Tracking to 7 other communities?"
+        }
+      ],
+      "score": 0.999997887,
+      "source_file": "scanner.py",
+      "status": "tentative",
+      "uses": 1
+    },
+    "utils": {
+      "code_fingerprint": "7225d608627f76c55290d380a8f92e792380d186b58df0af56f5f8735fc29a96",
+      "label": "utils.py",
+      "last": "2026-08-02T10:54:58.376877+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-02T10:54:58.376877+00:00",
+          "outcome": "useful",
+          "q": "Why does format_idr() connect Pump History Tracking to 7 other communities?"
+        }
+      ],
+      "score": 0.999997887,
+      "source_file": "utils.py",
+      "status": "tentative",
+      "uses": 1
+    },
+    "utils_format_idr": {
+      "code_fingerprint": "7225d608627f76c55290d380a8f92e792380d186b58df0af56f5f8735fc29a96",
+      "label": "format_idr()",
+      "last": "2026-08-02T10:54:58.376877+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-02T10:54:58.376877+00:00",
+          "outcome": "useful",
+          "q": "Why does format_idr() connect Pump History Tracking to 7 other communities?"
+        }
+      ],
+      "score": 0.999997887,
+      "source_file": "utils.py",
+      "status": "tentative",
+      "uses": 1
+    },
+    "utils_get_logger": {
+      "code_fingerprint": "7225d608627f76c55290d380a8f92e792380d186b58df0af56f5f8735fc29a96",
+      "label": "get_logger()",
+      "last": "2026-08-02T10:54:58.376877+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-02T10:54:58.376877+00:00",
+          "outcome": "useful",
+          "q": "Why does format_idr() connect Pump History Tracking to 7 other communities?"
+        }
+      ],
+      "score": 0.999997887,
+      "source_file": "utils.py",
+      "status": "tentative",
+      "uses": 1
+    }
+  },
+  "version": 1
+}

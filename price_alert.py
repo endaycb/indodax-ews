@@ -97,6 +97,11 @@ def evaluate(price_map: Dict[str, float], notifier) -> int:
 
 
 def _send(notifier, it: dict, last: float) -> None:
+    # Segmen Alert: kirim-Telegram independen dari deteksi. `triggered` di
+    # evaluate() sudah tercatat sebelum sampai sini, jadi mematikan ini
+    # cuma menahan pesannya — status one-shot & dashboard tetap berubah.
+    if not settings_store.get("alert_price_enabled", True):
+        return
     from telegram import esc
     note = f"\n<i>{esc(it['note'])}</i>" if it.get("note") else ""
     disp = it["pair"].replace("_", "/").upper()

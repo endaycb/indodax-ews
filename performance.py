@@ -114,6 +114,25 @@ def _blank() -> dict:
     return {"win": 0, "loss": 0}
 
 
+def _kind_of(r: dict) -> str:
+    """Jenis detektor sebuah record, termasuk record lama yang belum punya field
+    `kind` (ditulis sebelum kanal peringatan dini ada — waktu itu hanya ada dua
+    kemungkinan, jadi `is_fomo` sudah cukup menentukannya)."""
+    k = r.get("kind")
+    if k:
+        return str(k)
+    return "fomo" if r.get("is_fomo") else "teknikal"
+
+
+# Kanal PERINGATAN DINI. Sengaja dikeluarkan dari win-rate headline: ketiganya
+# berbunyi sebelum syarat alert penuh terpenuhi, jadi mencampurnya akan
+# menggeser angka historis tanpa satu pun aturan lama berubah — dan menghapus
+# kemampuan menjawab "apakah menambah kanal dini itu membantu?", karena
+# pembandingnya ikut bergerak. Mereka tetap dievaluasi dan dilaporkan, di
+# ember sendiri.
+HEADS_UP_KINDS = frozenset({"fomo-early", "akumulasi", "pra-alert"})
+
+
 def summary() -> dict:
     """Ringkasan statistik untuk dashboard / command Telegram."""
     records = alert_log.all_records_full()
@@ -121,26 +140,39 @@ def summary() -> dict:
     win = loss = open_ = expired = 0
     by_level: Dict[str, dict] = {"1": _blank(), "2": _blank()}
     fomo = _blank()
+    by_kind: Dict[str, dict] = {}
+    heads_up_total = 0
 
     for r in records:
         st = r.get("status", "open")
         is_win = st in alert_log.WIN_STATUSES
         is_loss = st in alert_log.LOSS_STATUSES
-        if is_win:
-            win += 1
-        elif is_loss:
-            loss += 1
-        elif st == "expired":
-            expired += 1
-        else:
-            open_ += 1
+        kind = _kind_of(r)
+        heads_up = kind in HEADS_UP_KINDS
+        if heads_up:
+            heads_up_total += 1
+
+        # Hitungan headline hanya untuk alert "penuh"; kanal dini diringkas
+        # terpisah di by_kind.
+        if not heads_up:
+            if is_win:
+                win += 1
+            elif is_loss:
+                loss += 1
+            elif st == "expired":
+                expired += 1
+            else:
+                open_ += 1
 
         if is_win or is_loss:
-            lvl = str(r.get("level", 1))
-            if lvl in by_level:
-                by_level[lvl]["win" if is_win else "loss"] += 1
-            if r.get("is_fomo"):
-                fomo["win" if is_win else "loss"] += 1
+            bucket = by_kind.setdefault(kind, _blank())
+            bucket["win" if is_win else "loss"] += 1
+            if not heads_up:
+                lvl = str(r.get("level", 1))
+                if lvl in by_level:
+                    by_level[lvl]["win" if is_win else "loss"] += 1
+                if r.get("is_fomo"):
+                    fomo["win" if is_win else "loss"] += 1
 
     resolved = win + loss
     win_rate = round(win / resolved * 100.0, 1) if resolved else 0.0
@@ -159,6 +191,9 @@ def summary() -> dict:
         "win_rate": win_rate,
         "by_level": {k: {**v, "rate": _rate(v)} for k, v in by_level.items()},
         "fomo": {**fomo, "rate": _rate(fomo)},
+        # Kanal peringatan dini — di luar hitungan headline di atas.
+        "by_kind": {k: {**v, "rate": _rate(v)} for k, v in sorted(by_kind.items())},
+        "heads_up_total": heads_up_total,
     }
 
 

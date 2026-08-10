@@ -1,0 +1,248 @@
+{
+  "edges": [
+    [
+      "alert_log",
+      "config"
+    ],
+    [
+      "alert_log",
+      "utils"
+    ],
+    [
+      "bot_commands",
+      "config"
+    ],
+    [
+      "bot_commands",
+      "performance"
+    ],
+    [
+      "bot_commands",
+      "settings_store"
+    ],
+    [
+      "bot_commands",
+      "utils"
+    ],
+    [
+      "cache",
+      "config"
+    ],
+    [
+      "cache",
+      "utils"
+    ],
+    [
+      "engine",
+      "alert_log"
+    ],
+    [
+      "engine",
+      "config"
+    ],
+    [
+      "engine",
+      "performance"
+    ],
+    [
+      "engine",
+      "scanner"
+    ],
+    [
+      "engine",
+      "settings_store"
+    ],
+    [
+      "engine",
+      "telegram"
+    ],
+    [
+      "engine",
+      "utils"
+    ],
+    [
+      "indicator",
+      "config"
+    ],
+    [
+      "launcher",
+      "webapp"
+    ],
+    [
+      "main",
+      "bot_commands"
+    ],
+    [
+      "main",
+      "config"
+    ],
+    [
+      "main",
+      "scanner"
+    ],
+    [
+      "main",
+      "settings_store"
+    ],
+    [
+      "main",
+      "telegram"
+    ],
+    [
+      "main",
+      "utils"
+    ],
+    [
+      "performance",
+      "alert_log"
+    ],
+    [
+      "performance",
+      "config"
+    ],
+    [
+      "performance",
+      "utils"
+    ],
+    [
+      "price_alert",
+      "settings_store"
+    ],
+    [
+      "price_alert",
+      "telegram"
+    ],
+    [
+      "price_alert",
+      "utils"
+    ],
+    [
+      "scanner",
+      "alert_log"
+    ],
+    [
+      "scanner",
+      "cache"
+    ],
+    [
+      "scanner",
+      "config"
+    ],
+    [
+      "scanner",
+      "indicator"
+    ],
+    [
+      "scanner",
+      "performance"
+    ],
+    [
+      "scanner",
+      "price_alert"
+    ],
+    [
+      "scanner",
+      "settings_store"
+    ],
+    [
+      "scanner",
+      "telegram"
+    ],
+    [
+      "scanner",
+      "utils"
+    ],
+    [
+      "settings_store",
+      "config"
+    ],
+    [
+      "telegram",
+      "config"
+    ],
+    [
+      "telegram",
+      "settings_store"
+    ],
+    [
+      "telegram",
+      "utils"
+    ],
+    [
+      "utils",
+      "config"
+    ],
+    [
+      "webapp",
+      "alert_log"
+    ],
+    [
+      "webapp",
+      "bot_commands"
+    ],
+    [
+      "webapp",
+      "config"
+    ],
+    [
+      "webapp",
+      "engine"
+    ],
+    [
+      "webapp",
+      "performance"
+    ],
+    [
+      "webapp",
+      "price_alert"
+    ],
+    [
+      "webapp",
+      "settings_store"
+    ],
+    [
+      "webapp",
+      "telegram"
+    ],
+    [
+      "webapp",
+      "utils"
+    ]
+  ],
+  "in_degree": {
+    "alert_log": 4,
+    "config": 12,
+    "utils": 10,
+    "bot_commands": 2,
+    "performance": 4,
+    "settings_store": 7,
+    "cache": 1,
+    "engine": 1,
+    "scanner": 2,
+    "telegram": 5,
+    "indicator": 1,
+    "launcher": 0,
+    "webapp": 1,
+    "main": 0,
+    "price_alert": 2
+  },
+  "out_degree": {
+    "alert_log": 2,
+    "config": 0,
+    "utils": 1,
+    "bot_commands": 4,
+    "performance": 3,
+    "settings_store": 1,
+    "cache": 2,
+    "engine": 7,
+    "scanner": 9,
+    "telegram": 3,
+    "indicator": 1,
+    "launcher": 1,
+    "webapp": 9,
+    "main": 6,
+    "price_alert": 3
+  },
+  "cycles": [],
+  "is_dag": true
+}

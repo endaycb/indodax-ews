@@ -39,7 +39,7 @@ arah**, pelacakan **win-rate**, dan bisa dibungkus jadi **.exe standalone** untu
 
 **Kontrol**
 - 🖥️ **Dashboard web** (Flask) — ON/OFF, edit token/chat/interval, log realtime, semua panel bisa di-toggle.
-- 🤖 **Bot Telegram dua arah** — `/status /perf /favorites /pause /resume /scan /mute /unmute /help`.
+- 🤖 **Bot Telegram dua arah** — `/status /perf /favorites /movers /fomo /paper /fomohistory /fomotakeout /autotrade /apihealth /modules /alerts /alert /delalert /pause /resume /scan /mute /unmute /mutes /help`.
 - 🎚️ **Threshold presets** + **position-sizing calculator** + filter/search sinyal + notifikasi browser & suara.
 - 📦 **Build .exe standalone** (PyInstaller) — jalan tanpa Python di target.
 
@@ -296,16 +296,31 @@ REST API utama: `/api/status`, `/api/settings` (GET/POST), `/api/toggle`, `/api/
 Bila `EWS_BOT_COMMANDS=1` (default), bot merespons perintah dari `chat_id` yang
 dikonfigurasi (polling `getUpdates`):
 
-| Command                 | Fungsi                                        |
-|-------------------------|-----------------------------------------------|
-| `/status`               | Status engine & scan terakhir                 |
-| `/perf`                 | Ringkasan win-rate                            |
-| `/favorites`            | Sinyal favorites terkini                      |
-| `/pause` / `/resume`    | Matikan / nyalakan scanner                    |
-| `/scan <pair>`          | Scan on-demand satu pair                       |
-| `/mute <pair> [durasi]` | Bisukan alert pair (opsional durasi)          |
-| `/unmute <pair>`        | Cabut mute                                     |
-| `/help`                 | Daftar perintah                               |
+| Command                             | Fungsi                                             |
+|--------------------------------------|-----------------------------------------------------|
+| `/status`                            | Status engine & scan terakhir                       |
+| `/perf`                              | Ringkasan win-rate                                   |
+| `/favorites`                         | Harga coin favorit                                   |
+| `/movers`                            | Top gainer/loser 24 jam                              |
+| `/fomo`                              | Posisi simulasi FOMO + Daftar FOMO aktif             |
+| `/paper`                             | Statistik paper trading FOMO (bersih fee+spread)     |
+| `/fomohistory [hari] <pair>`         | Riwayat pump satu pair, N hari terakhir (default 7)  |
+| `/fomotakeout <pair>`                | Stop lacak pump pair tsb lebih awal                  |
+| `/autotrade`                         | Status auto-trade uang sungguhan (posisi, saldo)     |
+| `/apihealth`                         | Kesehatan API Indodax & Telegram (request/error rate)|
+| `/modules`                           | Status ON/OFF tiap segmen dashboard                  |
+| `/alerts`                            | Daftar alert harga manual                            |
+| `/alert <pair> <op> <harga> [note]`  | Tambah alert harga manual (op: `>=` / `<=`)          |
+| `/delalert <id>`                     | Hapus alert harga manual                             |
+| `/pause` / `/resume`                 | Matikan / nyalakan scanner                           |
+| `/scan <pair>`                       | Scan on-demand satu pair                             |
+| `/mute <pair> [durasi]`              | Bisukan alert pair (opsional durasi)                 |
+| `/unmute <pair|all>`                 | Cabut mute                                           |
+| `/mutes`                             | Daftar pair yang sedang di-mute                      |
+| `/help`                              | Daftar perintah                                      |
+
+Pesan balasan yang lebih panjang dari batas Telegram (~4096 karakter) dipecah
+otomatis menjadi beberapa pesan berurutan agar tidak gagal terkirim.
 
 ---
 

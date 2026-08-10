@@ -26,6 +26,7 @@ import requests
 
 import config
 import costs
+import radar
 import settings_store
 import alert_log
 import daily_summary
@@ -108,6 +109,23 @@ class Signal:
     fomo_vol_mult: float = 0.0       # kelipatan volume vs SMA saat pump
     divergence: str = ""             # "" | "bullish" | "bearish" (RSI vs harga)
 
+    # --- Kanal peringatan DINI (sengaja terpisah dari is_fomo) ------------- #
+    # `is_fomo` bukan sekadar label: ia memicu auto_trade (uang sungguhan),
+    # fomo_history.start_scan(), auto-buy fomo_sim, paper_trade, dan
+    # FOMO_BLOCK_BUY — dan backtest.py mereplikasi ambangnya untuk menentukan
+    # entry set tiap ablation. Karena itu deteksi yang lebih longgar di bawah
+    # TIDAK BOLEH menyalakannya; keduanya berdiri sendiri dan hanya dibaca oleh
+    # pemformat pesan + jalur kirimnya masing-masing di _run_scan.
+    fomo_stage: str = ""             # "" | "full" | "slow" (isi hanya bila is_fomo)
+    is_fomo_early: bool = False      # pump separuh jalan (+3%/2x) — peringatan saja
+    is_accum: bool = False           # volume masuk, harga BELUM gerak (pra-pump)
+    accum_vol_mult: float = 0.0      # kelipatan volume vs SMA saat akumulasi
+    accum_price_pct: float = 0.0     # % gerak harga di jendela cepat (harus kecil)
+    # Diisi Scanner._run_scan, bukan analyze_pair: statusnya butuh perbandingan
+    # skor ANTAR-scan, yang cuma dipegang Scanner.
+    is_prealert: bool = False        # watchlist yang skornya menanjak
+    prealert_delta: int = 0          # kenaikan skor total selama rentetan naik
+
     # --- instrumentasi mentah (bukan untuk UI) ---------------------------- #
     # Nilai indikator MENTAH pada saat sinyal dibentuk. `ema_text`/`atr_label`
     # di atas sudah diformat jadi string untuk tampilan, jadi tidak bisa dipakai
@@ -162,7 +180,30 @@ class Signal:
             "fomo_pct": round(self.fomo_pct, 2),
             "fomo_vol_mult": round(self.fomo_vol_mult, 1),
             "divergence": self.divergence,
+            "fomo_stage": self.fomo_stage,
+            "is_fomo_early": self.is_fomo_early,
+            "is_accum": self.is_accum,
+            "accum_vol_mult": round(self.accum_vol_mult, 1),
+            "is_prealert": self.is_prealert,
         }
+
+    def kind(self) -> str:
+        """Jenis alert untuk pencatatan riwayat (lihat alert_log.record).
+
+        Dipisah dari `level` karena keduanya menjawab pertanyaan berbeda:
+        `level` = seberapa kuat, `kind` = detektor mana yang membunyikannya.
+        Tanpa ini, alert peringatan dini akan tercampur ke dalam win-rate
+        headline dan diam-diam menggeser angka yang sudah dilacak berbulan-bulan.
+        """
+        if self.is_prealert:
+            return "pra-alert"
+        if self.is_fomo:
+            return "fomo"
+        if self.is_fomo_early:
+            return "fomo-early"
+        if self.is_accum:
+            return "akumulasi"
+        return "teknikal"
 
 
 # --------------------------------------------------------------------------- #
@@ -185,7 +226,15 @@ class IndodaxClient:
         self._session = session or build_session()
 
     def fetch_pairs(self, quote: str) -> List[str]:
-        """Ambil semua pair yang berakhiran quote (mis. *_idr) beserta filter volume."""
+        """Ambil semua pair *_quote yang layak DIAWASI (ambang scan, bukan ambang trade).
+
+        Ambangnya `SCAN_MIN_VOLUME_IDR`, jauh lebih longgar dari
+        `MIN_QUOTE_VOLUME_24H`. Keduanya dulu satu angka, dan itulah sebabnya
+        43% pump terjadi di coin yang tidak sedang diawasi — pair baru masuk
+        universe setelah pump-nya sendiri menaikkan volume. Ambang trade tetap
+        berlaku, tapi di tempat yang benar: sebagai tier inti (`split_tiers`) dan
+        gate likuiditas saat alert hendak dikirim.
+        """
         data = http_get_json(self._session, config.TICKERS_URL)
         tickers = data.get("tickers", {}) if isinstance(data, dict) else {}
         pairs: List[str] = []
@@ -202,7 +251,7 @@ class IndodaxClient:
             # sinyal FOMO pada pair ini (lihat fomo_confidence). Gratis di sini —
             # datanya sudah di tangan, sebelumnya dibuang begitu saja.
             _VOL24H[key] = vol_quote
-            if vol_quote < config.MIN_QUOTE_VOLUME_24H:
+            if vol_quote < config.SCAN_MIN_VOLUME_IDR:
                 continue
             min_price = float(settings_store.get("min_price_idr", config.MIN_COIN_PRICE_IDR))
             if min_price > 0:
@@ -213,7 +262,11 @@ class IndodaxClient:
                 if last_price < min_price:
                     continue
             pairs.append(key)
-        log.info("Pair lolos filter volume: %d/%d", len(pairs), len(tickers))
+        inti = sum(1 for p in pairs if _VOL24H.get(p, 0.0) >= config.MIN_QUOTE_VOLUME_24H)
+        log.info(
+            "Pair diawasi: %d/%d (inti %d, luas %d).",
+            len(pairs), len(tickers), inti, len(pairs) - inti,
+        )
         return sorted(pairs)
 
     def fetch_summaries(self) -> dict:
@@ -729,11 +782,20 @@ def _order_book_summary(depth: dict, quote: str) -> dict:
 def _detect_fomo(
     df: Optional[pd.DataFrame],
     snap: Optional[IndicatorSnapshot],
-) -> Optional[Tuple[float, float]]:
+) -> Optional[Tuple[float, float, str]]:
     """Deteksi pump mendadak (harga NAIK + volume melonjak) pada FOMO_TF.
 
     Ambang harga/volume dibaca live dari settings_store (bisa diubah via UI).
-    Kembalikan (price_pct, vol_mult) bila pump terdeteksi, else None.
+    Kembalikan (price_pct, vol_mult, stage) bila pump terdeteksi, else None.
+    `stage` = "full" (jendela cepat) atau "slow" (kumulatif bertahap).
+
+    Ambang fungsi ini adalah DEFINISI "pump" bagi seluruh sistem: ia menyalakan
+    `Signal.is_fomo`, dan lewat situ auto_trade, fomo_history, fomo_sim,
+    paper_trade, dan FOMO_BLOCK_BUY — sementara `backtest.py` mereplikasinya
+    untuk menentukan entry set tiap ablation. Melonggarkannya di sini akan
+    menggeser semua itu sekaligus. Peringatan yang lebih dini ditangani
+    `_detect_fomo_early()` lewat flag terpisah, justru supaya definisi ini
+    tidak perlu diutak-atik.
     """
     if not settings_store.get("fomo_enabled", config.FOMO_ENABLED):
         return None
@@ -756,7 +818,7 @@ def _detect_fomo(
         if ref > 0:
             price_pct = (last - ref) / ref * 100.0
             if price_pct >= price_thr and vol_mult >= vol_thr:
-                return price_pct, vol_mult
+                return price_pct, vol_mult, "full"
 
     # 2) Bertahap (slow-burn): kenaikan KUMULATIF selama beberapa jam yang
     #    tidak pernah membentuk satu lonjakan 15-menit di atas ambang (mis.
@@ -773,9 +835,104 @@ def _detect_fomo(
             slow_price_thr = float(settings_store.get("fomo_slow_price_pct", config.FOMO_SLOW_PRICE_PCT))
             slow_vol_thr = float(settings_store.get("fomo_slow_vol_mult", config.FOMO_SLOW_VOL_MULT))
             if price_pct_slow >= slow_price_thr and vol_mult >= slow_vol_thr:
-                return price_pct_slow, vol_mult
+                return price_pct_slow, vol_mult, "slow"
 
     return None
+
+
+def _detect_fomo_early(
+    df: Optional[pd.DataFrame],
+    snap: Optional[IndicatorSnapshot],
+) -> Optional[Tuple[float, float]]:
+    """Pump yang baru separuh jalan: ambang lebih rendah dari `_detect_fomo`.
+
+    Hanya dipanggil bila `_detect_fomo` sudah mengembalikan None, jadi keduanya
+    tidak pernah menyala bersamaan. Hasilnya mengisi `is_fomo_early` — **bukan**
+    `is_fomo` — sehingga tidak ada satu pun jalur uang, riwayat, atau backtest
+    yang ikut berubah artinya. Lihat config.FOMO_EARLY_ENABLED.
+    """
+    if not settings_store.get("fomo_enabled", config.FOMO_ENABLED):
+        return None
+    if not settings_store.get("fomo_early_enabled", config.FOMO_EARLY_ENABLED):
+        return None
+    if df is None or snap is None:
+        return None
+    if snap.rsi > config.FOMO_RSI_MAX:
+        return None
+
+    bars = config.FOMO_WINDOW_BARS
+    if len(df) < bars + 1:
+        return None
+    closes = df["close"]
+    ref = float(closes.iloc[-1 - bars])
+    if ref <= 0:
+        return None
+    vol_mult = (snap.volume / snap.vol_sma) if snap.vol_sma > 0 else 0.0
+    price_pct = (float(closes.iloc[-1]) - ref) / ref * 100.0
+
+    price_thr = float(settings_store.get("fomo_early_price_pct", config.FOMO_EARLY_PRICE_PCT))
+    vol_thr = float(settings_store.get("fomo_early_vol_mult", config.FOMO_EARLY_VOLUME_MULT))
+    if price_pct >= price_thr and vol_mult >= vol_thr:
+        return price_pct, vol_mult
+    return None
+
+
+def _detect_accumulation(
+    df: Optional[pd.DataFrame],
+    snap: Optional[IndicatorSnapshot],
+) -> Optional[Tuple[float, float]]:
+    """Volume masuk deras sementara harga masih DIAM — kandidat pra-pump.
+
+    Satu-satunya detektor di sistem ini yang bisa berbunyi sebelum harga
+    bergerak; skoring teknikal maupun FOMO sama-sama mensyaratkan gerak yang
+    sudah terjadi. Kembalikan (price_pct, vol_mult) atau None.
+
+    "Diam" diuji di DUA jendela. Tanpa jendela lambat, dataran datar di PUNCAK
+    sebuah pump lolos sebagai akumulasi — volume masih tinggi, harga berhenti
+    naik — persis kebalikan dari yang dicari, dan justru pada momen terburuk
+    untuk masuk.
+    """
+    if not settings_store.get("accum_enabled", config.ACCUM_ENABLED):
+        return None
+    if df is None or snap is None:
+        return None
+    if snap.vol_sma <= 0:
+        return None
+
+    vol_mult = snap.volume / snap.vol_sma
+    vol_thr = float(settings_store.get("accum_vol_mult", config.ACCUM_VOL_MULT))
+    if vol_mult < vol_thr:
+        return None
+    # RSI sudah panas berarti gerakannya sudah dimulai — bukan lagi akumulasi.
+    if snap.rsi > float(settings_store.get("accum_rsi_max", config.ACCUM_RSI_MAX)):
+        return None
+
+    bars = config.FOMO_WINDOW_BARS
+    if len(df) < bars + 1:
+        return None
+    closes = df["close"]
+    last = float(closes.iloc[-1])
+    ref = float(closes.iloc[-1 - bars])
+    if ref <= 0:
+        return None
+    price_pct = (last - ref) / ref * 100.0
+    price_max = float(settings_store.get("accum_max_price_pct", config.ACCUM_MAX_PRICE_PCT))
+    if abs(price_pct) > price_max:
+        return None
+
+    # Jendela lambat: pastikan ini bukan puncak pump yang sedang mendatar.
+    tf_minutes = int(config.TIMEFRAMES.get(config.FOMO_TF, "5"))
+    slow_hours = float(settings_store.get("fomo_slow_window_hours", config.FOMO_SLOW_WINDOW_HOURS))
+    slow_bars = max(bars + 1, round(slow_hours * 60 / tf_minutes))
+    if len(df) >= slow_bars + 1:
+        ref_slow = float(closes.iloc[-1 - slow_bars])
+        if ref_slow > 0:
+            slow_pct = (last - ref_slow) / ref_slow * 100.0
+            slow_max = float(settings_store.get("accum_max_slow_pct", config.ACCUM_MAX_SLOW_PCT))
+            if abs(slow_pct) > slow_max:
+                return None
+
+    return price_pct, vol_mult
 
 
 # --------------------------------------------------------------------------- #
@@ -835,14 +992,32 @@ def analyze_pair(
 
         # FOMO dinilai independen dari score teknikal: pump murni bisa lolos
         # walau setup teknikal belum bagus (score < WATCH_SCORE).
-        fomo = _detect_fomo(fomo_df, snapshots.get(config.FOMO_TF))
-        if sr.score < config.WATCH_SCORE and fomo is None:
+        fomo_snap = snapshots.get(config.FOMO_TF)
+        fomo = _detect_fomo(fomo_df, fomo_snap)
+        # Ketiganya saling eksklusif dan diperiksa dari yang paling matang ke
+        # yang paling dini, supaya satu pair tidak pernah membunyikan dua kanal
+        # sekaligus untuk gerakan yang sama.
+        fomo_early = _detect_fomo_early(fomo_df, fomo_snap) if fomo is None else None
+        accum = (
+            _detect_accumulation(fomo_df, fomo_snap)
+            if fomo is None and fomo_early is None
+            else None
+        )
+        if (
+            sr.score < config.WATCH_SCORE
+            and fomo is None
+            and fomo_early is None
+            and accum is None
+        ):
             return None
 
         # Pump bersifat bullish; paksa BUY untuk trade plan bila sinyal muncul
-        # semata karena FOMO (score teknikal di bawah ambang watchlist).
+        # semata karena FOMO/peringatan dini (score teknikal di bawah ambang
+        # watchlist). Tanpa arah, _build_trade_plan tidak punya acuan SL/TP.
         action = sr.action
-        if fomo is not None and sr.score < config.WATCH_SCORE:
+        if sr.score < config.WATCH_SCORE and (
+            fomo is not None or fomo_early is not None or accum is not None
+        ):
             action = "BUY"
 
         plan = _build_trade_plan(action, primary)
@@ -889,9 +1064,14 @@ def analyze_pair(
             tf=ptf,
             trend_tf=ttf,
             is_fomo=fomo is not None,
-            fomo_pct=fomo[0] if fomo else 0.0,
-            fomo_vol_mult=fomo[1] if fomo else 0.0,
+            fomo_pct=fomo[0] if fomo else (fomo_early[0] if fomo_early else 0.0),
+            fomo_vol_mult=fomo[1] if fomo else (fomo_early[1] if fomo_early else 0.0),
             divergence=primary.rsi_divergence,
+            fomo_stage=fomo[2] if fomo else "",
+            is_fomo_early=fomo_early is not None,
+            is_accum=accum is not None,
+            accum_price_pct=accum[0] if accum else 0.0,
+            accum_vol_mult=accum[1] if accum else 0.0,
             ema_fast_raw=primary.ema_fast,
             ema_mid_raw=primary.ema_mid,
             ema_slow_raw=primary.ema_slow,
@@ -1036,6 +1216,24 @@ def _entry_pump(sig: Signal) -> Tuple[float, float, bool]:
     return float(sig.price), time.time(), True
 
 
+def _pump_sebelumnya(sig: Signal) -> str:
+    """Baris konteks: bagaimana pump TERAKHIR pair ini berakhir (entry +
+    perubahan akhir + berapa lama lalu), agar pembaca tahu apakah pump di pair
+    ini historisnya cenderung untung atau rugi. Import lokal — alasan sama
+    dengan `_entry_pump`. Kosong bila belum ada riwayat pump lain untuk pair ini.
+    """
+    try:
+        import fomo_history
+        prev = fomo_history.previous_event(sig.pair_key)
+    except Exception as exc:  # noqa: BLE001 - konteks tidak boleh menggagalkan alert
+        log.debug("%s: pump sebelumnya tidak terbaca (%s).", sig.pair_key, exc)
+        prev = None
+    if not prev:
+        return ""
+    ago_h = (time.time() - float(prev["entry_ts"])) / 3600.0
+    return f"Pump sebelumnya: {prev['entry']} ({prev['change_pct']:+.1f}%, {ago_h:.1f}j lalu)\n"
+
+
 def format_fomo_alert(sig: Signal) -> str:
     """Peringatan pump — **sinyal JUAL/HINDARI, bukan ajakan beli**.
 
@@ -1043,11 +1241,21 @@ def format_fomo_alert(sig: Signal) -> str:
     MENGALAHKAN entry saat FOMO sebesar 1,85pp per trade.
 
     Isinya sengaja cuma fakta pump itu sendiri: harga sekarang + jaraknya dari
-    entry, acuan entry, besar lonjakan, volume, RSI/ADX, tier likuiditas, dan
+    entry, acuan entry, pump TERAKHIR di pair ini (kalau ada riwayatnya) sebagai
+    konteks untung/rugi, besar lonjakan, volume, RSI/ADX, tier likuiditas, dan
     biaya. Tidak ada saran aksi — keputusan tetap di tangan manusia, dan sistem
     tidak mengeksekusi apa pun.
     """
-    window_min = config.FOMO_WINDOW_BARS * _tf_minutes(config.FOMO_TF)
+    # Jendela yang DISEBUT harus jendela yang benar-benar dipakai memicu: pump
+    # bertahap diukur atas jam-an, dan menyebutnya "~15 menit" membuat angka
+    # lonjakannya terbaca jauh lebih dramatis daripada kenyataannya.
+    if sig.fomo_stage == "slow":
+        slow_hours = float(
+            settings_store.get("fomo_slow_window_hours", config.FOMO_SLOW_WINDOW_HOURS)
+        )
+        window_min = int(round(slow_hours * 60))
+    else:
+        window_min = config.FOMO_WINDOW_BARS * _tf_minutes(config.FOMO_TF)
     c = fomo_confidence(sig.pair_key)
     vol_txt = format_idr(c["vol"]) if c["vol"] else "?"
     blok_likuid = _blok_likuiditas(sig)
@@ -1058,13 +1266,19 @@ def format_fomo_alert(sig: Signal) -> str:
     # cuma harga terkini.
     entry, entry_ts, baru = _entry_pump(sig)
     delta_pct = (sig.price - entry) / entry * 100.0 if entry else 0.0
-    judul = "NEW PUMP" if baru else "PUMP"
+    if sig.is_fomo_early:
+        # Tingkat EARLY tidak pernah membuat event di fomo_history (start_scan
+        # hanya dipicu is_fomo), jadi acuan entry-nya selalu harga saat ini.
+        judul = "EARLY PUMP"
+    else:
+        judul = "NEW PUMP" if baru else "PUMP"
     entry_wkt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(entry_ts))
 
     return (
         f"⚠️ <b>{judul} — {esc(sig.pair_key)}</b>\n"
         f"Harga: {format_idr(sig.price)} ({delta_pct:+.1f}%)\n"
         f"Entry: {format_idr(entry)} ({entry_wkt})\n"
+        f"{_pump_sebelumnya(sig)}"
         f"Lonjakan: +{sig.fomo_pct:.1f}% dalam ~{window_min} menit\n"
         f"Volume: {sig.fomo_vol_mult:.1f}× rata-rata\n"
         f"RSI: {sig.rsi:.0f} · ADX: {sig.adx:.0f}\n"
@@ -1085,6 +1299,57 @@ def _tf_minutes(tf_key: str) -> int:
     except ValueError:
         pass
     return 5
+
+
+def format_accum_alert(sig: Signal) -> str:
+    """Peringatan AKUMULASI: volume masuk, harga belum bergerak.
+
+    Ini sinyal paling dini yang bisa dihasilkan sistem ini — dan karena itu
+    yang paling sering salah. Pesannya menyebut hal itu terang-terangan: volume
+    tanpa gerak harga bisa berarti posisi sedang dibangun, bisa juga sekadar
+    satu pihak memindahkan barang. Tidak ada rencana entry/SL/TP di sini,
+    justru supaya ia tidak terbaca sebagai ajakan masuk.
+    """
+    window_min = config.FOMO_WINDOW_BARS * _tf_minutes(config.FOMO_TF)
+    c = fomo_confidence(sig.pair_key)
+    vol_txt = format_idr(c["vol"]) if c["vol"] else "?"
+    blok_likuid = _blok_likuiditas(sig)
+    return (
+        f"👀 <b>AKUMULASI — {esc(sig.pair_key)}</b>\n"
+        f"Harga: {format_idr(sig.price)} ({sig.accum_price_pct:+.1f}% / ~{window_min} menit)\n"
+        f"Volume: {sig.accum_vol_mult:.1f}× rata-rata — harga masih diam\n"
+        f"RSI: {sig.rsi:.0f} · ADX: {sig.adx:.0f}\n"
+        f"\n"
+        f"{c['icon']} Keyakinan: {c['tier']} · vol 24j {vol_txt}"
+        + (f"\n{blok_likuid}" if blok_likuid else "")
+        + "\n\n<i>Volume masuk sebelum harga gerak. Bisa awal pump, bisa juga "
+        "sekadar perpindahan barang — belum ada konfirmasi arah.</i>"
+    )
+
+
+def format_prealert(sig: Signal) -> str:
+    """Pra-alert: kandidat watchlist yang skornya MENANJAK beberapa scan.
+
+    Sengaja mencantumkan gate yang BELUM lolos. Sinyal ini menurut definisinya
+    belum memenuhi syarat alert penuh, dan menyembunyikan sisa syaratnya akan
+    membuatnya terbaca sama otoritatifnya dengan alert L1 — padahal justru
+    perbedaan itu satu-satunya alasan ia dikirim lebih awal.
+    """
+    p = sig.plan
+    gates = ", ".join(sig.failed_gates[:3]) if sig.failed_gates else "—"
+    emoji = "🟢" if sig.action == "BUY" else "🔴"
+    return (
+        f"🔎 <b>PRA-ALERT {emoji} {esc(sig.display)} — {sig.action}</b>\n"
+        f"Skor: {sig.score} (naik +{sig.prealert_delta} beberapa scan terakhir)\n"
+        f"Harga: {format_idr(sig.price)} · RSI {sig.rsi:.0f} · ADX {sig.adx:.0f}\n"
+        f"Rencana: entry {format_idr(p.entry)} · SL {format_idr(p.stop_loss)} · "
+        f"TP1 {format_idr(p.tp1)}\n"
+        f"{esc(sig.trend_label)}\n"
+        f"\n"
+        f"<i>Belum lolos gate: {esc(gates)}</i>\n"
+        f"<i>Setup sedang matang, BUKAN alert penuh (butuh skor "
+        f"{config.LEVEL1_SCORE} + semua gate lolos).</i>"
+    )
 
 
 def format_signal_brief(sig: Signal) -> str:
@@ -1118,6 +1383,29 @@ class Scanner:
         self._fomo_cache = AlertCache(
             path=config.FOMO_CACHE_FILE, cooldown=config.FOMO_COOLDOWN_SECONDS
         )
+        # Tiap kanal peringatan punya cache SENDIRI, bukan satu cache dengan
+        # action berbeda: AlertCache memperlakukan "arah berubah" sebagai izin
+        # kirim seketika, jadi EARLY tepat setelah FULL di pair yang sama akan
+        # lolos cooldown dan jadi spam justru saat pembaca sudah diberi tahu.
+        self._fomo_early_cache = AlertCache(
+            path=config.FOMO_EARLY_CACHE_FILE, cooldown=config.FOMO_EARLY_COOLDOWN_SECONDS
+        )
+        self._accum_cache = AlertCache(
+            path=config.ACCUM_CACHE_FILE, cooldown=config.ACCUM_COOLDOWN_SECONDS
+        )
+        self._prealert_cache = AlertCache(
+            path=config.PREALERT_CACHE_FILE, cooldown=config.PREALERT_COOLDOWN_SECONDS
+        )
+        # Radar pasar: pra-saring 505 pair dari summaries yang sudah di-fetch.
+        self._radar = radar.MarketRadar(config.QUOTE_CURRENCY)
+        self._ext_cursor = 0                      # posisi giliran tier luas
+        self.last_promoted: List[str] = []        # dipromosikan radar siklus terakhir
+        # Rincian komposisi siklus terakhir (inti/promosi/giliran) untuk dashboard.
+        self.last_scan_info: Dict[str, int] = {}
+        # Riwayat skor per pair antar-scan penuh, untuk mendeteksi setup yang
+        # skornya MENANJAK (pra-alert). Hanya diisi dari scan penuh — scan
+        # favorit punya cadence sendiri dan akan memalsukan rentetannya.
+        self._score_hist: Dict[str, List[int]] = {}
         self._pairs: List[str] = []
         self._pairs_refreshed_at: float = 0.0
         # Snapshot sinyal scan terakhir (termasuk watchlist) untuk dashboard.
@@ -1131,10 +1419,24 @@ class Scanner:
         self._summaries_cache: dict = {}
         self._summaries_ts: float = 0.0
 
+    def _dispatch(self, enabled: bool, text: str) -> bool:
+        """Kirim `text` ke Telegram bila `enabled`; kalau tidak, anggap
+        "terkirim" untuk keperluan cache/cooldown/alert_log pemanggil.
+
+        Ini yang membuat segmen Alert independen dari deteksi: mematikan satu
+        kanal di sini HANYA menahan panggilan HTTP ke Telegram di bawah —
+        should_send/record cooldown, alert_log, dan `sent` di pemanggil semua
+        tetap berjalan persis seperti saat kanalnya menyala, supaya menyalakan
+        kembali nanti tidak memicu banjir alert basi dari selama ia senyap.
+        """
+        if not enabled:
+            return True
+        return self._notifier.send(text)
+
     def _refresh_pairs(self) -> List[str]:
-        """Refresh daftar pair paling banyak sekali per ~30 menit."""
+        """Refresh daftar pair yang diawasi (lihat config.PAIR_REFRESH_SECONDS)."""
         now = time.time()
-        if self._pairs and (now - self._pairs_refreshed_at) < 1800:
+        if self._pairs and (now - self._pairs_refreshed_at) < config.PAIR_REFRESH_SECONDS:
             return self._pairs
         try:
             self._pairs = self._client.fetch_pairs(config.QUOTE_CURRENCY)
@@ -1147,6 +1449,76 @@ class Scanner:
 
     def pairs(self) -> List[str]:
         return self._refresh_pairs()
+
+    def _select_scan_pairs(self) -> Tuple[List[str], Dict[str, int]]:
+        """Susun daftar pair untuk SATU siklus scan.
+
+        Universe yang diawasi (ratusan pair) tidak muat discan seluruhnya tiap
+        siklus — ±0,8 detik per pair akan melampaui interval scan itu sendiri.
+        Tiga jalur, dengan alasan berbeda-beda:
+
+          1. **tier inti** — cukup likuid untuk ditradingkan, discan tiap siklus.
+          2. **promosi radar** — sedang bergerak SEKARANG menurut delta
+             `summaries`. Ini jalur cepat yang menutup lubang 43% itu: pair
+             yang volumenya masih kecil tetap ikut discan pada menit ia mulai
+             bergerak, bukan setengah jam setelah pump-nya menaikkan volume.
+          3. **giliran tier luas** — jaring pengaman. Radar hanya melihat
+             lonjakan mendadak; pair yang menanjak sangat perlahan tidak akan
+             pernah tersorot, jadi tiap pair tetap kebagian indikator penuh
+             secara berkala.
+        """
+        universe = self._refresh_pairs()
+        if not universe:
+            return [], {}
+
+        core_set = {p for p in universe if pair_volume_24h(p) >= config.MIN_QUOTE_VOLUME_24H}
+        core = [p for p in universe if p in core_set]
+        extended = [p for p in universe if p not in core_set]
+
+        promoted: List[str] = []
+        hits: List[radar.RadarHit] = []
+        if settings_store.module_enabled("radar"):
+            try:
+                hits = self._radar.update(self._get_summaries())
+            except Exception as exc:  # noqa: BLE001 - radar tidak boleh menjatuhkan scan
+                log.warning("Radar gagal: %s", exc)
+            if hits:
+                promoted = self._radar.promote(hits, exclude=core_set)
+                if promoted:
+                    log.info(
+                        "Radar: %d pair bergerak, promosi %s.",
+                        len(hits),
+                        ", ".join(
+                            f"{h.pair_key}({h.reason} {h.price_rate:+.1f}%/m)"
+                            for h in hits
+                            if h.pair_key in set(promoted)
+                        )[:400],
+                    )
+        self.last_promoted = promoted
+
+        slice_n = max(0, int(config.SCAN_EXTENDED_SLICE))
+        rotating: List[str] = []
+        if extended and slice_n:
+            n = len(extended)
+            start = self._ext_cursor % n
+            rotating = [extended[(start + i) % n] for i in range(min(slice_n, n))]
+            self._ext_cursor = (start + len(rotating)) % n
+
+        seen = set()
+        pairs: List[str] = []
+        for p in core + promoted + rotating:
+            if p not in seen:
+                seen.add(p)
+                pairs.append(p)
+
+        info = {
+            "universe": len(universe),
+            "core": len(core),
+            "promoted": len(promoted),
+            "rotating": len(rotating),
+            "radar_hits": len(hits),
+        }
+        return pairs, info
 
     # ------------------------------------------------------------------ #
     # Market snapshot untuk panel favorit
@@ -1221,9 +1593,60 @@ class Scanner:
     # ------------------------------------------------------------------ #
     # Scan
     # ------------------------------------------------------------------ #
-    def _run_scan(self, pairs: List[str]) -> Tuple[List[Signal], int]:
-        """Analisa daftar pair paralel, kirim alert (level>=1, anti-spam), lalu
-        kembalikan (sinyal terurut prioritas, jumlah terkirim)."""
+    def _mark_prealerts(self, ranked: List[Signal]) -> None:
+        """Perbarui riwayat skor & tandai watchlist yang skornya MENANJAK.
+
+        Rentetan diputus untuk pair yang tidak muncul di scan ini — entah karena
+        skornya jatuh di bawah WATCH_SCORE atau karena ia tier luas yang belum
+        kebagian giliran. Keduanya berarti hal yang sama di sini: kita tidak
+        punya pengamatan berturut-turut, jadi tidak ada rentetan untuk diklaim.
+        """
+        need = max(2, int(config.PREALERT_RISE_SCANS) + 1)
+
+        seen = set()
+        for sig in ranked:
+            seen.add(sig.pair_key)
+            hist = self._score_hist.setdefault(sig.pair_key, [])
+            hist.append(int(sig.score))
+            del hist[:-need]
+        for pair in list(self._score_hist):
+            if pair not in seen:
+                del self._score_hist[pair]
+
+        if not config.PREALERT_ENABLED or not settings_store.module_enabled("prealert"):
+            return
+
+        min_score = int(settings_store.get("prealert_score", config.PREALERT_SCORE))
+        min_delta = int(settings_store.get("prealert_min_delta", config.PREALERT_MIN_DELTA))
+        for sig in ranked:
+            # Kanal lain sudah menangani sinyal-sinyal ini; pra-alert khusus
+            # kandidat yang kalau tidak begini TIDAK akan dikirim sama sekali.
+            if sig.level >= 1 or sig.is_fomo or sig.is_fomo_early or sig.is_accum:
+                continue
+            if sig.score < min_score:
+                continue
+            hist = self._score_hist.get(sig.pair_key, [])
+            if len(hist) < need:
+                continue
+            window = hist[-need:]
+            if not all(window[i] < window[i + 1] for i in range(len(window) - 1)):
+                continue
+            delta = window[-1] - window[0]
+            if delta < min_delta:
+                continue
+            sig.is_prealert = True
+            sig.prealert_delta = delta
+
+    def _run_scan(
+        self, pairs: List[str], track_scores: bool = False
+    ) -> Tuple[List[Signal], int]:
+        """Analisa daftar pair paralel, kirim alert (anti-spam per kanal), lalu
+        kembalikan (sinyal terurut prioritas, jumlah terkirim).
+
+        `track_scores` hanya True untuk scan penuh: riwayat skor pra-alert butuh
+        pengamatan pada cadence yang tetap, dan scan favorit (cadence sendiri,
+        beberapa pair saja) akan memalsukan rentetannya.
+        """
         ptf = settings_store.get("primary_tf", config.PRIMARY_TF)
         ttf = settings_store.get("trend_tf", config.TREND_TF)
         signals: List[Signal] = []
@@ -1243,19 +1666,82 @@ class Scanner:
 
         ranked = sorted(signals, key=lambda x: (x.level, x.score, x.confidence), reverse=True)
 
+        if track_scores:
+            self._mark_prealerts(ranked)
+
         sent = 0
         # Ambang likuiditas khusus FOMO, dibaca live dari settings (lihat
         # config.FOMO_MAX_SPREAD_PCT untuk alasan angkanya).
         fomo_max_spread = float(
             settings_store.get("fomo_max_spread_pct", config.FOMO_MAX_SPREAD_PCT)
         )
+        # Segmen Alert: kirim-ke-Telegram independen per kanal (lihat _dispatch).
+        alert_technical_enabled = bool(settings_store.get("alert_technical_enabled", True))
+        alert_fomo_enabled = bool(settings_store.get("alert_fomo_enabled", True))
+        alert_fomo_early_enabled = bool(settings_store.get("alert_fomo_early_enabled", True))
+        alert_prealert_enabled = bool(settings_store.get("alert_prealert_enabled", True))
         fomo_min_depth = float(
             settings_store.get("fomo_min_depth_idr", config.FOMO_MIN_DEPTH_IDR)
+        )
+        # Seleksi KIRIM alert FOMO (lihat config.FOMO_GATE_LIQUIDITY). Menyaring
+        # di sini dan bukan di `_detect_fomo`/universe: deteksi tetap penuh,
+        # sehingga fomo_history & paper_trade tetap merekam pump yang dibungkam
+        # dan efek kedua gate ini tetap bisa diukur, bukan cuma dirasakan.
+        fomo_gate_liq = bool(
+            settings_store.get("fomo_gate_liquidity", config.FOMO_GATE_LIQUIDITY)
+        )
+        fomo_core_only = bool(
+            settings_store.get("fomo_alert_core_only", config.FOMO_ALERT_CORE_ONLY)
+        )
+        fomo_pmin = float(
+            settings_store.get("fomo_alert_min_price", config.FOMO_ALERT_MIN_PRICE)
+        )
+        fomo_pmax = float(
+            settings_store.get("fomo_alert_max_price", config.FOMO_ALERT_MAX_PRICE)
         )
         # Kirim level tinggi & score besar lebih dulu; watchlist (level 0) dilewati.
         for sig in ranked:
             logged = False   # cegah satu sinyal tercatat dua kali di alert_log
-            about_to_send = sig.level >= 1 or sig.is_fomo
+            # Kanal peringatan baru: cooldown dicek DULU, supaya sinyal yang
+            # toh tidak akan dikirim tidak menghabiskan satu request depth.
+            # Untuk FOMO urutannya sengaja tetap terbalik (depth diambil walau
+            # cooldown menahan kirim): `fomo_blocked_by` hasil pengukuran itu
+            # dibaca paper_trade untuk SETIAP pump, dan melewatinya akan membuat
+            # pump yang sedang cooldown tercatat seolah lolos filter likuiditas
+            # — persis jenis kebocoran ukur yang pernah terjadi sebelumnya.
+            early_due = (
+                sig.is_fomo_early
+                and settings_store.module_enabled("fomo_early")
+                and self._fomo_early_cache.should_send(sig.pair_key, "FOMO_EARLY")
+                # Baru saja diperingatkan lewat kanal penuh -> jangan ulangi
+                # dengan versi yang lebih lemah.
+                and self._fomo_cache.should_send(sig.pair_key, "FOMO")
+            )
+            # Akumulasi: deteksi dan pengiriman digerbangi terpisah. `accum_due`
+            # berarti "layak dicatat sekarang" (lolos cooldown), `accum_notify`
+            # berarti "boleh mengganggu Telegram" — dan hanya yang kedua yang
+            # ikut menentukan `about_to_send`, supaya kanal yang sedang senyap
+            # tidak menghabiskan satu request depth untuk pesan yang toh tidak
+            # dikirim (alasan yang sama dengan urutan cooldown-dulu di atas).
+            accum_due = (
+                sig.is_accum
+                and settings_store.module_enabled("accumulation")
+                and self._accum_cache.should_send(sig.pair_key, "ACCUM")
+            )
+            accum_notify = bool(
+                settings_store.get("accum_notify", config.ACCUM_NOTIFY)
+            )
+            prealert_due = (
+                sig.is_prealert
+                and self._prealert_cache.should_send(sig.pair_key, sig.action)
+            )
+            about_to_send = (
+                sig.level >= 1
+                or sig.is_fomo
+                or early_due
+                or (accum_due and accum_notify)
+                or prealert_due
+            )
             tech_blocked = False   # alert TEKNIKAL ditahan gate likuiditas umum
             # Bisukan (mute) pair tertentu, mis. via command Telegram /mute.
             if about_to_send and settings_store.is_muted(sig.pair_key):
@@ -1325,9 +1811,9 @@ class Scanner:
             # 1) Alert teknikal (level >= 1) — anti-spam per arah, cooldown normal.
             if sig.level >= 1 and not tech_blocked:
                 if self._cache.should_send(sig.pair_key, sig.action):
-                    if self._notifier.send(format_alert(sig)):
+                    if self._dispatch(alert_technical_enabled, format_alert(sig)):
                         self._cache.record(sig.pair_key, sig.action, sig.level, sig.price)
-                        alert_log.record(sig)
+                        alert_log.record(sig, kind="teknikal")
                         logged = True
                         sent += 1
                         log.info(
@@ -1350,11 +1836,35 @@ class Scanner:
             # berharga, lalu meloloskannya setelah harga naik dan spread rapat.
             # Angka spread/breakeven-nya sekarang dibawa DI DALAM pesan.
             if sig.is_fomo:
-                if self._fomo_cache.should_send(sig.pair_key, "FOMO"):
-                    if self._notifier.send(format_fomo_alert(sig)):
+                # Vonis likuiditas sudah dihitung di atas sebagai
+                # `sig.fomo_blocked_by` (mencakup ambang umum *dan* ambang FOMO).
+                # Dipakai lagi sebagai syarat kirim = perilaku 2-3 Ags. Cooldown
+                # sengaja TIDAK dicatat saat tertahan: pump yang dibungkam belum
+                # pernah diberitahukan, jadi mencatatnya akan ikut membungkam
+                # alert sah berikutnya untuk pair yang sama.
+                fomo_hold = ""
+                if fomo_gate_liq and sig.fomo_blocked_by:
+                    fomo_hold = sig.fomo_blocked_by
+                elif fomo_core_only and pair_volume_24h(sig.pair_key) < config.MIN_QUOTE_VOLUME_24H:
+                    fomo_hold = "tier_luas"
+                elif fomo_pmin > 0 and sig.price < fomo_pmin:
+                    # Tick size: di coin receh satu tick sudah belasan persen,
+                    # jadi "+10%" tidak punya harga yang bisa mewakilinya.
+                    fomo_hold = f"harga<{fomo_pmin:.0f}"
+                elif fomo_pmax > 0 and sig.price >= fomo_pmax:
+                    fomo_hold = f"harga>={fomo_pmax:.0f}"
+                if fomo_hold:
+                    log.info(
+                        "Tahan alert FOMO %s (%s) — pump tetap dilacak "
+                        "fomo_history/paper_trade, tidak dikirim ke Telegram.",
+                        sig.display, fomo_hold,
+                    )
+                elif self._fomo_cache.should_send(sig.pair_key, "FOMO"):
+                    if self._dispatch(alert_fomo_enabled, format_fomo_alert(sig)):
                         self._fomo_cache.record(sig.pair_key, "FOMO", 1, sig.price)
                         if not logged:
-                            alert_log.record(sig)
+                            alert_log.record(sig, kind="fomo")
+                            logged = True
                         sent += 1
                         log.info(
                             "FOMO %s +%.1f%% vol=%.1fx (rsi=%.0f)",
@@ -1363,8 +1873,65 @@ class Scanner:
                 else:
                     log.info("Skip FOMO %s (cooldown).", sig.display)
 
+            # 3) Peringatan pump DINI (+3%/2×) — separuh jalan menuju ambang
+            #    FOMO penuh. Kanal & cooldown sendiri; TIDAK menyalakan is_fomo,
+            #    jadi tidak ada jalur uang/riwayat/backtest yang ikut berubah.
+            if early_due:
+                if self._dispatch(alert_fomo_early_enabled, format_fomo_alert(sig)):
+                    self._fomo_early_cache.record(sig.pair_key, "FOMO_EARLY", 0, sig.price)
+                    if not logged:
+                        alert_log.record(sig, kind="fomo-early")
+                        logged = True
+                    sent += 1
+                    log.info(
+                        "FOMO EARLY %s +%.1f%% vol=%.1fx (rsi=%.0f)",
+                        sig.display, sig.fomo_pct, sig.fomo_vol_mult, sig.rsi,
+                    )
+
+            # 4) Akumulasi: volume masuk, harga belum gerak (pra-pump).
+            #    Mode senyap (default) tetap menempuh cooldown dan tetap menulis
+            #    ke app.log — kalau tidak, `should_send` selamanya True dan tiap
+            #    scan mencatat pair yang sama. Sengaja TIDAK menulis alert_log:
+            #    file itu riwayat alert TERKIRIM (dasar win-rate & tabel History),
+            #    dan mengisinya dengan yang tidak pernah dikirim akan menggeser
+            #    angka-angka itu tanpa satu aturan pun berubah.
+            if accum_due:
+                if not accum_notify:
+                    self._accum_cache.record(sig.pair_key, "ACCUM", 0, sig.price)
+                    log.info(
+                        "AKUMULASI (senyap) %s vol=%.1fx harga %+.1f%% (rsi=%.0f)",
+                        sig.display, sig.accum_vol_mult, sig.accum_price_pct, sig.rsi,
+                    )
+                elif self._notifier.send(format_accum_alert(sig)):
+                    self._accum_cache.record(sig.pair_key, "ACCUM", 0, sig.price)
+                    if not logged:
+                        alert_log.record(sig, kind="akumulasi")
+                        logged = True
+                    sent += 1
+                    log.info(
+                        "AKUMULASI %s vol=%.1fx harga %+.1f%% (rsi=%.0f)",
+                        sig.display, sig.accum_vol_mult, sig.accum_price_pct, sig.rsi,
+                    )
+
+            # 5) Pra-alert: watchlist yang skornya menanjak beberapa scan.
+            if prealert_due:
+                if self._dispatch(alert_prealert_enabled, format_prealert(sig)):
+                    self._prealert_cache.record(sig.pair_key, sig.action, 0, sig.price)
+                    if not logged:
+                        alert_log.record(sig, kind="pra-alert")
+                        logged = True
+                    sent += 1
+                    log.info(
+                        "PRA-ALERT %s %s score=%d (+%d) gate: %s",
+                        sig.display, sig.action, sig.score, sig.prealert_delta,
+                        "; ".join(sig.failed_gates[:2]) or "-",
+                    )
+
         self._cache.purge_expired()
         self._fomo_cache.purge_expired()
+        self._fomo_early_cache.purge_expired()
+        self._accum_cache.purge_expired()
+        self._prealert_cache.purge_expired()
         return ranked, sent
 
     def _evaluate_performance(self) -> None:
@@ -1414,13 +1981,15 @@ class Scanner:
 
     def scan_once(self) -> int:
         """Satu putaran scan penuh. Kembalikan jumlah alert terkirim."""
-        pairs = self._refresh_pairs()
+        pairs, info = self._select_scan_pairs()
         if not pairs:
             log.warning("Tidak ada pair untuk discan.")
             return 0
+        info["scanned"] = len(pairs)
+        self.last_scan_info = info
 
         start = time.time()
-        ranked, sent = self._run_scan(pairs)
+        ranked, sent = self._run_scan(pairs, track_scores=True)
         self.last_signals = ranked
         self.last_scan_ts = time.time()
         self._evaluate_performance()
@@ -1432,8 +2001,13 @@ class Scanner:
 
         alerts = sum(1 for s in ranked if s.level >= 1)
         log.info(
-            "Scan selesai: %d pair, %d sinyal (%d alert, %d watchlist), %d terkirim, %.1fs.",
+            "Scan selesai: %d pair (inti %d + radar %d + gilir %d dari %d diawasi), "
+            "%d sinyal (%d alert, %d watchlist), %d terkirim, %.1fs.",
             len(pairs),
+            info.get("core", 0),
+            info.get("promoted", 0),
+            info.get("rotating", 0),
+            info.get("universe", 0),
             len(ranked),
             alerts,
             len(ranked) - alerts,

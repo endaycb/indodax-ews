@@ -29,7 +29,7 @@ import auto_trade
 import fomo_sim
 import fomo_history
 import paper_trade
-from scanner import Scanner
+from scanner import Scanner, pair_volume_24h
 from telegram import TelegramNotifier
 from utils import setup_logging, format_idr
 
@@ -110,8 +110,10 @@ def _fomo_auto_buy(scanner: Scanner, notifier: TelegramNotifier, signals) -> Non
     for sig in signals or []:
         if not getattr(sig, "is_fomo", False) or fomo_sim.has_open(sig.pair_key):
             continue
-        # Mode bayangan: uji "new entry" yang SAMA dengan auto_trade.
-        if shadow and fomo_history.is_scanning(sig.pair_key):
+        # Mode bayangan: uji "new entry" yang SAMA dengan auto_trade — termasuk
+        # saat auto_trade dibolehkan beli berulang (lihat engine._maybe_auto_buy_fomo).
+        if (shadow and not auto_trade.repeat_buy_enabled()
+                and fomo_history.is_scanning(sig.pair_key)):
             continue
         sp = getattr(sig, "spread_pct", -1.0)
         pos = fomo_sim.open_position(
@@ -177,25 +179,33 @@ def _paper_record(scanner: Scanner, signals) -> None:
 
 
 def _auto_trade_buy(notifier: TelegramNotifier, signals) -> None:
-    """Beli tiap pump NEW ENTRY yang coin-nya belum dipegang (uang sungguhan).
+    """Beli pump yang coin-nya belum dipegang (uang sungguhan).
 
     Kembar dari `engine._maybe_auto_trade`. Harus dipanggil SEBELUM
     `_fomo_history_track`: "new entry" berarti pair-nya belum punya event
-    "scanning", dan fungsi itulah yang membuat event tsb.
+    "scanning", dan fungsi itulah yang membuat event tsb. Urutan itu tetap
+    wajib selama `repeat_buy` masih bisa dimatikan.
+
+    Dua mode — lihat catatan lengkap di `engine._maybe_auto_trade`.
     """
     if not auto_trade.active():
         return
+    repeat = auto_trade.repeat_buy_enabled()
     for sig in signals or []:
         if not getattr(sig, "is_fomo", False):
             continue
-        if fomo_history.is_scanning(sig.pair_key):
+        if not repeat and fomo_history.is_scanning(sig.pair_key):
             continue
         sp = getattr(sig, "spread_pct", -1.0)
+        dep = getattr(sig, "depth_idr", -1.0)
         try:
             res = auto_trade.on_new_pump(
                 sig.pair_key, sig.display, sig.price,
                 fomo_pct=sig.fomo_pct, fomo_vol_mult=sig.fomo_vol_mult,
                 spread_pct=(sp if sp >= 0 else None),
+                # Kembar dari engine._maybe_auto_trade — lihat catatan di sana.
+                vol_idr=(pair_volume_24h(sig.pair_key) or None),
+                depth_idr=(dep if dep >= 0 else None),
             )
         except Exception as exc:  # noqa: BLE001 - order gagal ≠ scan gagal
             log.exception("Auto-trade %s gagal: %s", sig.display, exc)
@@ -389,7 +399,23 @@ def main() -> int:
                     out.append(f"• <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}% 24j)")
             return "\n".join(out)
 
-        _bot = BotCommander(status_fn=_status_text, scan_fn=_scan_text, favorites_fn=_fav_text)
+        def _movers_text() -> str:
+            data = scanner.top_movers()
+            gainers, losers = data.get("gainers", []), data.get("losers", [])
+            if not gainers and not losers:
+                return "📊 Data top movers belum tersedia."
+            out = ["📊 <b>Top Movers 24 Jam</b>", "\n<b>Gainer:</b>"]
+            for r in gainers[:5]:
+                out.append(f"🟢 <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}%)")
+            out.append("\n<b>Loser:</b>")
+            for r in losers[:5]:
+                out.append(f"🔴 <b>{r['display']}</b> {r['last']} ({r['change_24h']:+.2f}%)")
+            return "\n".join(out)
+
+        _bot = BotCommander(
+            status_fn=_status_text, scan_fn=_scan_text, favorites_fn=_fav_text,
+            movers_fn=_movers_text,
+        )
         _bot.start()
     except Exception as exc:  # noqa: BLE001 - bot opsional, jangan gagalkan startup
         log.warning("Bot command tidak aktif: %s", exc)

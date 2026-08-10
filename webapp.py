@@ -54,6 +54,7 @@ _bot = BotCommander(
     status_fn=_engine.status_text,
     scan_fn=_engine.scan_pair_text,
     favorites_fn=_engine.favorites_text,
+    movers_fn=_engine.movers_text,
 )
 _bot.start()
 
@@ -126,8 +127,24 @@ def api_status():
             "fomo_slow_window_hours": s["fomo_slow_window_hours"],
             "fomo_slow_price_pct": s["fomo_slow_price_pct"],
             "fomo_slow_vol_mult": s["fomo_slow_vol_mult"],
+            "fomo_early_enabled": s["fomo_early_enabled"],
+            "fomo_early_price_pct": s["fomo_early_price_pct"],
+            "fomo_early_vol_mult": s["fomo_early_vol_mult"],
+            "accum_enabled": s["accum_enabled"],
+            "accum_notify": s["accum_notify"],
+            "accum_vol_mult": s["accum_vol_mult"],
+            "accum_max_price_pct": s["accum_max_price_pct"],
+            "accum_max_slow_pct": s["accum_max_slow_pct"],
+            "accum_rsi_max": s["accum_rsi_max"],
+            "prealert_score": s["prealert_score"],
+            "prealert_min_delta": s["prealert_min_delta"],
             "fomo_max_spread_pct": s["fomo_max_spread_pct"],
             "fomo_min_depth_idr": s["fomo_min_depth_idr"],
+            "alert_technical_enabled": s["alert_technical_enabled"],
+            "alert_fomo_enabled": s["alert_fomo_enabled"],
+            "alert_fomo_early_enabled": s["alert_fomo_early_enabled"],
+            "alert_prealert_enabled": s["alert_prealert_enabled"],
+            "alert_price_enabled": s["alert_price_enabled"],
             "max_spread_pct_cap": config.MAX_SPREAD_PCT,
             "fee_taker_pct": costs.FEE_TAKER_PCT,
             "open_time_enabled": s["open_time_enabled"],
@@ -158,6 +175,8 @@ def api_status():
             "auto_trade_order_type": s["auto_trade_order_type"],
             "auto_trade_slip_pct": s["auto_trade_slip_pct"],
             "auto_trade_max_spread_pct": s["auto_trade_max_spread_pct"],
+            "auto_trade_min_depth_idr": s["auto_trade_min_depth_idr"],
+            "auto_trade_repeat_buy": s["auto_trade_repeat_buy"],
             "auto_trade_dust_idr": s["auto_trade_dust_idr"],
             "auto_trade_configured": indodax_api.configured(),
             "auto_trade_cred_source": indodax_api.credential_source(),
@@ -211,11 +230,18 @@ def api_settings():
         "fomo_sim_trail_pct", "fomo_sim_hard_sl_pct", "fomo_sim_tp_pct",
         "fomo_sim_arm_pct", "fomo_sim_max_hold_min", "fomo_sim_strategy",
         "fomo_scan_keep_hours",
+        "fomo_early_enabled", "fomo_early_price_pct", "fomo_early_vol_mult",
+        "accum_enabled", "accum_notify", "accum_vol_mult", "accum_max_price_pct",
+        "accum_max_slow_pct", "accum_rsi_max",
+        "prealert_score", "prealert_min_delta",
         "min_price_idr", "fomo_max_spread_pct", "fomo_min_depth_idr",
+        "alert_technical_enabled", "alert_fomo_enabled",
+        "alert_fomo_early_enabled", "alert_prealert_enabled", "alert_price_enabled",
         "auto_trade_enabled", "auto_trade_buy", "auto_trade_sell",
         "auto_trade_dry_run", "auto_trade_margin_pct", "auto_trade_margin_basis",
         "auto_trade_modal_idr", "auto_trade_order_type", "auto_trade_slip_pct",
-        "auto_trade_max_spread_pct", "auto_trade_dust_idr",
+        "auto_trade_max_spread_pct", "auto_trade_min_depth_idr",
+        "auto_trade_repeat_buy", "auto_trade_dust_idr",
     ):
         if _k in body:
             patch[_k] = body[_k]
@@ -274,6 +300,16 @@ def api_settings():
         changed.append(f"Tombol Take Out Daftar FOMO → <b>{'ON' if patch['fomo_takeout_button'] else 'OFF'}</b>")
     if "min_price_idr" in patch:
         changed.append(f"Harga minimum coin → <b>Rp {esc(patch['min_price_idr'])}</b>")
+    _ALERT_LABELS = {
+        "alert_technical_enabled": "🔔 Alert Teknikal (BUY/SELL)",
+        "alert_fomo_enabled": "🔔 Alert FOMO",
+        "alert_fomo_early_enabled": "🔔 Peringatan pump dini",
+        "alert_prealert_enabled": "🔔 Pra-alert",
+        "alert_price_enabled": "🔔 Alert harga manual",
+    }
+    for _k, _lbl in _ALERT_LABELS.items():
+        if _k in patch:
+            changed.append(f"{_lbl} → <b>{'ON' if patch[_k] else 'OFF (deteksi tetap jalan)'}</b>")
     # Perubahan saklar auto-trade selalu diumumkan ke Telegram: ini satu-satunya
     # setting yang bisa membelanjakan uang, jadi tidak boleh berubah diam-diam
     # dari browser yang kebetulan masih terbuka.
@@ -292,6 +328,14 @@ def api_settings():
         changed.append(f"🤖 Auto-buy → <b>{'ON' if patch['auto_trade_buy'] else 'OFF'}</b>")
     if "auto_trade_sell" in patch:
         changed.append(f"🤖 Auto-sell → <b>{'ON' if patch['auto_trade_sell'] else 'OFF'}</b>")
+    # Memperluas APA yang dibeli, jadi diberitahukan seperti sakelar uang lainnya.
+    if "auto_trade_repeat_buy" in patch:
+        changed.append(
+            "🤖 Beli berulang per pump → <b>"
+            + ("ON (beli lagi tiap deteksi, asal tidak sedang pegang)"
+               if patch["auto_trade_repeat_buy"] else "OFF (hanya pump new entry)")
+            + "</b>"
+        )
     if "auto_trade_margin_pct" in patch:
         changed.append(f"🤖 Target margin → <b>+{esc(patch['auto_trade_margin_pct'])}%</b>")
     if "auto_trade_modal_idr" in patch:
@@ -779,6 +823,10 @@ INDEX_HTML = r"""<!doctype html>
   .histtable th,.histtable td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
   .histtable th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:10px;letter-spacing:.5px}
   .histtable tbody tr:hover{background:#0b1119}
+  .histtable th.sortable{cursor:pointer;user-select:none}
+  .histtable th.sortable:hover{color:var(--text)}
+  .histtable th .sort-arrow{display:inline-block;margin-left:4px;font-size:9px;opacity:.6}
+  .histtable th.sort-asc .sort-arrow,.histtable th.sort-desc .sort-arrow{opacity:1;color:var(--accent)}
   .st-pill{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px}
   .st-open{background:#1b2531;color:var(--muted)}
   .st-win{background:rgba(34,211,166,.15);color:var(--ok)}
@@ -857,34 +905,98 @@ INDEX_HTML = r"""<!doctype html>
   .gear:hover{filter:brightness(1.15);border-color:var(--accent2)}
   .state{cursor:pointer;transition:border .15s}
   .state:hover{border-color:var(--accent2)}
-  /* Modal konfigurasi (floating form) */
+  /* Modal konfigurasi (floating form).
+     Tata letak: kepala tetap + nav kiri + pane bergulir + aksi tetap di kaki.
+     Dulu 13 seksi ditumpuk dalam satu kolom 460px, jadi tombol "Simpan" berada
+     ~390 baris di bawah field pertama — sekarang keduanya selalu terlihat. */
   .overlay{position:fixed;inset:0;background:rgba(4,8,12,.66);backdrop-filter:blur(3px);
-    display:none;align-items:flex-start;justify-content:center;padding:40px 16px;z-index:50;overflow:auto}
+    display:none;align-items:flex-start;justify-content:center;padding:24px 16px;z-index:50;overflow:auto}
   .overlay.show{display:flex}
+  /* Tinggi dikunci, bukan mengikuti isi: tanpa ini modal mengkerut ke 430px di
+     tab pendek (Telegram) lalu melar lagi di tab panjang, jadi dialognya
+     melompat tiap kali nav diklik dan posisi tombol Simpan ikut berpindah. */
   .modal{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--border);
-    border-radius:16px;padding:22px;width:100%;max-width:460px;box-shadow:0 24px 60px rgba(0,0,0,.5)}
-  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
-  .modal-head h2{margin:0;font-size:15px;letter-spacing:.3px;color:var(--text)}
-  .modal-close{background:transparent;border:none;color:var(--muted);font-size:16px;padding:4px 8px}
+    border-radius:16px;padding:0;width:100%;max-width:940px;box-shadow:0 24px 60px rgba(0,0,0,.5);
+    display:flex;flex-direction:column;height:min(780px,calc(100vh - 48px));overflow:hidden}
+  .modal-head{display:flex;align-items:center;gap:14px;flex:0 0 auto;
+    padding:15px 18px;border-bottom:1px solid var(--border)}
+  .modal-head h2{margin:0;font-size:15px;letter-spacing:.3px;color:var(--text);white-space:nowrap}
+  .modal-close{background:transparent;border:none;color:var(--muted);font-size:16px;padding:4px 8px;
+    margin-left:auto}
   .modal-close:hover{color:var(--danger)}
   .modal select,.modal input{width:100%}
   .modal select{background:#0b1119;border:1px solid var(--border);color:var(--text);
     padding:10px 12px;border-radius:9px;font:inherit;outline:none}
   .modal select:focus{border-color:var(--accent2)}
   .modal-actions{display:flex;gap:10px;justify-content:space-between;align-items:center;
-    margin-top:20px;flex-wrap:wrap}
+    flex:0 0 auto;flex-wrap:wrap;padding:13px 18px;border-top:1px solid var(--border);
+    background:rgba(0,0,0,.18)}
   .btn-danger{background:transparent;color:var(--danger);border:1px solid rgba(240,80,110,.4)}
   .btn-danger:hover{background:rgba(240,80,110,.1)}
+  /* Kotak cari: menyaring field di SEMUA tab sekaligus (lihat cfgSearch di JS) */
+  .cfg-find{flex:1 1 auto;max-width:260px;position:relative}
+  .cfg-find input{background:#0b1119;border:1px solid var(--border);color:var(--text);
+    padding:8px 12px 8px 30px;border-radius:9px;font:inherit;font-size:13px;outline:none}
+  .cfg-find input:focus{border-color:var(--accent2)}
+  .cfg-find::before{content:"🔍";position:absolute;left:9px;top:50%;transform:translateY(-50%);
+    font-size:11px;opacity:.6;pointer-events:none}
+  /* Badan: nav kiri + isi kanan */
+  .cfg-body{display:flex;flex:1 1 auto;min-height:0}
+  .cfg-nav{flex:0 0 210px;border-right:1px solid var(--border);padding:10px;overflow-y:auto;
+    background:rgba(0,0,0,.14)}
+  .cfg-nav button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+    background:transparent;border:1px solid transparent;color:var(--muted);padding:9px 11px;
+    border-radius:9px;font:inherit;font-size:13px;font-weight:600;margin-bottom:2px}
+  .cfg-nav button:hover{background:#0b1119;color:var(--text)}
+  .cfg-nav button.on{background:rgba(34,211,166,.12);border-color:rgba(34,211,166,.35);color:var(--accent)}
+  .cfg-nav button.risk.on{background:rgba(240,80,110,.12);border-color:rgba(240,80,110,.38);color:var(--danger)}
+  .cfg-nav .ico{font-size:14px;width:18px;text-align:center;flex:0 0 auto}
+  .cfg-main{flex:1 1 auto;overflow-y:auto;padding:16px 20px;min-width:0}
+  .cfg-pane{display:none}
+  .cfg-pane.on{display:block}
+  /* Field lebih lega: baris membungkus, tidak lagi berdesakan di kolom sempit */
+  .cfg-pane .row{flex-wrap:wrap;gap:12px}
+  .cfg-pane .row .field{flex:1 1 190px;margin-bottom:0}
+  .cfg-pane .field{margin-bottom:0}
+  .cfg-group{background:#0b1119;border:1px solid var(--border);border-radius:12px;
+    padding:14px 16px;margin-bottom:12px}
+  .cfg-group.risk{border-color:rgba(240,80,110,.32);background:rgba(240,80,110,.045)}
+  .cfg-group>.field+.field,.cfg-group>.row+.field,.cfg-group>.field+.row,
+  .cfg-group>.row+.row,.cfg-group>.hint+.field,.cfg-group>.hint+.row{margin-top:13px}
+  .cfg-group>.cfg-sec+.hint{margin-top:-2px}
   /* Modal: section header & grid toggle segmen */
   .cfg-sec{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;
-    color:var(--accent);margin:18px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--border)}
-  .cfg-sec:first-of-type{margin-top:4px}
+    color:var(--accent);margin:0 0 11px;padding-bottom:7px;border-bottom:1px solid var(--border)}
+  .cfg-group.risk .cfg-sec{color:var(--danger);border-bottom-color:rgba(240,80,110,.28)}
+  .cfg-lead{color:var(--muted);font-size:12px;line-height:1.55;margin:0 0 14px}
+  .cfg-lead b{color:var(--text)}
+  /* Checkbox jadi baris yang bisa diklik penuh, bukan kotak kecil di tepi */
+  .chk{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;
+    color:var(--text);margin:0;padding:9px 11px;background:#0f1620;border:1px solid var(--border);
+    border-radius:9px;line-height:1.35}
+  .chk:hover{border-color:var(--accent2)}
+  .chk input{width:auto;flex:0 0 auto;margin-top:1px}
+  .chk .hint{margin-top:3px}
+  .chk-txt{display:block;font-weight:600}
   .mod-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   @media(max-width:520px){.mod-grid{grid-template-columns:1fr}}
   .mod-grid label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;
     padding:8px 10px;background:#0b1119;border:1px solid var(--border);border-radius:9px}
   .mod-grid label:hover{border-color:var(--accent2)}
   .mod-grid input{width:auto}
+  /* Layar sempit: nav jadi deretan tab yang bisa digeser mendatar */
+  @media(max-width:720px){
+    .overlay{padding:0}
+    .modal{max-width:100%;height:100vh;border-radius:0;border:none}
+    .cfg-body{flex-direction:column}
+    .cfg-nav{flex:0 0 auto;display:flex;gap:6px;overflow-x:auto;border-right:none;
+      border-bottom:1px solid var(--border);padding:9px 10px}
+    .cfg-nav button{width:auto;white-space:nowrap;margin-bottom:0;flex:0 0 auto}
+    .cfg-nav .lbl{display:none}
+    .cfg-nav button.on .lbl{display:inline}
+    .modal-head{flex-wrap:wrap}
+    .cfg-find{max-width:none;order:3;flex-basis:100%}
+  }
   /* Log: baris alert (sinyal terkirim) — bold kuning */
   .logline.alert{color:#ffd93d;font-weight:700}
   /* Top movers */
@@ -971,7 +1083,7 @@ INDEX_HTML = r"""<!doctype html>
       <div class="card" id="card-engine">
         <h2>Status Engine</h2>
         <div class="stats">
-          <div class="stat"><div class="k">Pair dipantau</div><div class="v" id="pairs">—</div></div>
+          <div class="stat"><div class="k">Pair dipantau</div><div class="v" id="pairs">—</div><div class="hint" id="pairsBreak" style="margin-top:2px"></div></div>
           <div class="stat"><div class="k">Scan terakhir</div><div class="v" id="lastScan">—</div></div>
           <div class="stat"><div class="k">Durasi scan</div><div class="v" id="dur">—</div></div>
           <div class="stat"><div class="k">Alert terkirim</div><div class="v" id="sent">—</div></div>
@@ -1119,7 +1231,7 @@ INDEX_HTML = r"""<!doctype html>
           <thead><tr>
             <th>Coin</th><th>Entry</th><th>Harga kini</th><th>Puncak</th>
             <th>BEP</th><th>P&amp;L bersih</th><th>%</th><th>kotor</th>
-            <th>Jejak harga</th><th></th>
+            <th class="no-sort">Jejak harga</th><th></th>
           </tr></thead>
           <tbody id="fsimOpenBody"></tbody>
         </table>
@@ -1211,7 +1323,7 @@ INDEX_HTML = r"""<!doctype html>
         <table class="histtable" id="fhistScanningTable">
           <thead><tr>
             <th>Coin</th><th>Entry</th><th>Low</th><th>High</th><th>Terkini</th>
-            <th>Peak volume</th><th>Sisa lacak</th><th>Grafik harga &amp; volume</th><th>Aksi</th>
+            <th>Peak volume</th><th>Sisa lacak</th><th class="no-sort">Grafik harga &amp; volume</th><th>Aksi</th>
           </tr></thead>
           <tbody id="fhistScanningBody"></tbody>
         </table>
@@ -1223,7 +1335,7 @@ INDEX_HTML = r"""<!doctype html>
         <table class="histtable" id="fhistDoneTable">
           <thead><tr>
             <th>Coin</th><th>Entry</th><th>Low</th><th>High</th><th>Akhir</th>
-            <th>Peak volume</th><th>Durasi</th><th>Grafik harga &amp; volume</th><th>Aksi</th>
+            <th>Peak volume</th><th>Durasi</th><th class="no-sort">Grafik harga &amp; volume</th><th>Aksi</th>
           </tr></thead>
           <tbody id="fhistDoneBody"></tbody>
         </table>
@@ -1271,7 +1383,7 @@ INDEX_HTML = r"""<!doctype html>
             <th>Coin</th><th>Modal</th><th>Ekuitas</th>
             <th>P&amp;L (IDR)</th><th>%</th>
             <th>Unrealized</th>
-            <th>Win</th><th>Loss</th><th>Open</th><th>Win-rate</th><th>Tren Ekuitas</th>
+            <th>Win</th><th>Loss</th><th>Open</th><th>Win-rate</th><th class="no-sort">Tren Ekuitas</th>
           </tr></thead>
           <tbody id="simBody"></tbody>
         </table>
@@ -1307,28 +1419,29 @@ INDEX_HTML = r"""<!doctype html>
   <div class="modal">
     <div class="modal-head">
       <h2>⚙️ Konfigurasi</h2>
+      <div class="cfg-find">
+        <input type="search" id="cfgSearch" placeholder="Cari setting…" autocomplete="off">
+      </div>
       <button class="modal-close" id="cfgClose" title="Tutup">✕</button>
     </div>
-    <div class="cfg-sec">🎛️ Segmen Dashboard</div>
-    <div class="mod-grid" id="modGrid">
-      <label><input type="checkbox" id="mod_signals"> Sinyal BUY/SELL</label>
-      <label><input type="checkbox" id="mod_favorites"> Coin Favorit</label>
-      <label><input type="checkbox" id="mod_movers"> Top Movers 24j</label>
-      <label><input type="checkbox" id="mod_orderbook"> Likuiditas / Order Book</label>
-      <label><input type="checkbox" id="mod_price_alerts"> Alert Harga Manual</label>
-      <label><input type="checkbox" id="mod_calculator"> Kalkulator Posisi</label>
-      <label><input type="checkbox" id="mod_performance"> Performa (win-rate)</label>
-      <label><input type="checkbox" id="mod_simulation"> Simulasi P&amp;L</label>
-      <label><input type="checkbox" id="mod_fomo_sim"> Simulasi FOMO</label>
-      <label><input type="checkbox" id="mod_fomo_history"> Daftar FOMO</label>
-      <label><input type="checkbox" id="mod_paper_trade"> Paper Trading</label>
-      <label><input type="checkbox" id="mod_auto_trade"> 🤖 Auto-Trade (uang asli)</label>
-      <label><input type="checkbox" id="mod_history"> Riwayat Alert</label>
-      <label><input type="checkbox" id="mod_log"> Log Realtime</label>
-    </div>
-    <div class="hint" style="margin-top:8px">Matikan segmen → fitur berhenti bekerja &amp; panel disembunyikan. (FOMO diatur di bagian FOMO.)</div>
+    <div class="cfg-body">
+      <nav class="cfg-nav" id="cfgNav">
+        <button type="button" class="on" data-tab="umum"><span class="ico">⚙️</span><span class="lbl">Umum</span></button>
+        <button type="button" data-tab="segmen"><span class="ico">🎛️</span><span class="lbl">Segmen</span></button>
+        <button type="button" data-tab="deteksi"><span class="ico">🚀</span><span class="lbl">Deteksi</span></button>
+        <button type="button" data-tab="alert"><span class="ico">🔔</span><span class="lbl">Alert</span></button>
+        <button type="button" data-tab="simulasi"><span class="ico">🎯</span><span class="lbl">Simulasi</span></button>
+        <button type="button" class="risk" data-tab="autotrade"><span class="ico">🤖</span><span class="lbl">Auto-Trade</span></button>
+        <button type="button" data-tab="telegram"><span class="ico">📨</span><span class="lbl">Telegram</span></button>
+      </nav>
+      <div class="cfg-main" id="cfgMain">
+      <div class="empty" id="cfgNoHit" style="display:none">Tidak ada setting yang cocok.</div>
 
-    <div class="cfg-sec">⏱️ Scan &amp; Timeframe</div>
+      <!-- ===== Tab: Umum ===== -->
+      <section class="cfg-pane on" data-pane="umum">
+        <p class="cfg-lead">Cadence scan, timeframe, dan preferensi tampilan. Setelan di sini memengaruhi <b>semua</b> detektor.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">⏱️ Scan &amp; Timeframe</div>
     <div class="row" style="align-items:flex-start">
       <div class="field">
         <label>Timeframe utama</label>
@@ -1351,7 +1464,10 @@ INDEX_HTML = r"""<!doctype html>
       <input type="number" id="favInterval" min="10" step="5">
       <div class="hint">Coin favorit di-scan lebih sering dari scan penuh.</div>
     </div>
-    <div class="cfg-sec">🎚️ Tuning &amp; Tampilan</div>
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">🎚️ Tuning &amp; Tampilan</div>
     <div class="field">
       <label>Preset threshold</label>
       <div class="fav-add">
@@ -1378,14 +1494,15 @@ INDEX_HTML = r"""<!doctype html>
       <input type="number" id="minPriceIdr" min="0" step="any">
       <div class="hint">Abaikan coin dengan harga terakhir di bawah ini (mis. micro-price/receh). 0 = nonaktif.</div>
     </div>
-    <div class="cfg-sec">🕖 Waktu Buka (Open Time)</div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="openTimeEnabled" style="width:auto">
-        🕖 Full scan tambahan tiap jam buka
-      </label>
-      <div class="hint">Sekali sehari, di luar cadence normal, supaya pump yang mulai bergerak sejak pagi tertangkap lebih awal.</div>
-    </div>
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">🕖 Waktu Buka (Open Time)</div>
+    <label class="chk">
+      <input type="checkbox" id="openTimeEnabled">
+      <span><span class="chk-txt">🕖 Full scan tambahan tiap jam buka</span>
+      <span class="hint">Sekali sehari, di luar cadence normal, supaya pump yang mulai bergerak sejak pagi tertangkap lebih awal.</span></span>
+    </label>
     <div class="row" style="align-items:flex-start">
       <div class="field">
         <label>Jam</label>
@@ -1401,14 +1518,47 @@ INDEX_HTML = r"""<!doctype html>
         <div class="hint">WIB=420 · WITA=480 · WIT=540 · SGT=480 · UTC=0. Dibaca dari offset tetap ini, <b>bukan</b> timezone mesin — jam buka tetap benar walau bot dijalankan dari server di zona waktu lain.</div>
       </div>
     </div>
-    <div class="cfg-sec">🚀 FOMO Detector</div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="fomoEnabled" style="width:auto">
-        🚀 FOMO / Pump detector
-      </label>
-      <div class="hint">Deteksi coin yang sedang <b>meledak</b> (harga + volume naik mendadak) &amp; kirim alert 🚀 ke Telegram. Independen dari sinyal BUY/SELL.</div>
-    </div>
+        </div>
+      </section>
+
+      <!-- ===== Tab: Segmen dashboard ===== -->
+      <section class="cfg-pane" data-pane="segmen">
+        <p class="cfg-lead">Matikan segmen → fiturnya <b>berhenti bekerja</b> dan panelnya disembunyikan. Empat segmen berikon tidak punya panel; semuanya bekerja di latar: <b>📡 Radar</b> memindai ±500 pair tiap scan (tanpa request tambahan) lalu mempromosikan yang bergerak ke scan penuh, dan tiga sisanya kanal peringatan <b>dini</b> yang berbunyi <i>sebelum</i> syarat alert penuh terpenuhi.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">🎛️ Segmen Dashboard</div>
+        <div class="mod-grid" id="modGrid">
+          <label><input type="checkbox" id="mod_signals"> Sinyal BUY/SELL</label>
+          <label><input type="checkbox" id="mod_favorites"> Coin Favorit</label>
+          <label><input type="checkbox" id="mod_movers"> Top Movers 24j</label>
+          <label><input type="checkbox" id="mod_orderbook"> Likuiditas / Order Book</label>
+          <label><input type="checkbox" id="mod_price_alerts"> Alert Harga Manual</label>
+          <label><input type="checkbox" id="mod_calculator"> Kalkulator Posisi</label>
+          <label><input type="checkbox" id="mod_performance"> Performa (win-rate)</label>
+          <label><input type="checkbox" id="mod_simulation"> Simulasi P&amp;L</label>
+          <label><input type="checkbox" id="mod_radar"> 📡 Radar pasar (pra-saring semua pair)</label>
+          <label><input type="checkbox" id="mod_fomo_early"> ⚠️ Peringatan pump dini</label>
+          <label><input type="checkbox" id="mod_accumulation"> 👀 Deteksi akumulasi</label>
+          <label><input type="checkbox" id="mod_prealert"> 🔎 Pra-alert (skor menanjak)</label>
+          <label><input type="checkbox" id="mod_fomo_sim"> Simulasi FOMO</label>
+          <label><input type="checkbox" id="mod_fomo_history"> Daftar FOMO</label>
+          <label><input type="checkbox" id="mod_paper_trade"> Paper Trading</label>
+          <label><input type="checkbox" id="mod_auto_trade"> 🤖 Auto-Trade (uang asli)</label>
+          <label><input type="checkbox" id="mod_history"> Riwayat Alert</label>
+          <label><input type="checkbox" id="mod_log"> Log Realtime</label>
+        </div>
+        </div>
+      </section>
+
+      <!-- ===== Tab: Deteksi ===== -->
+      <section class="cfg-pane" data-pane="deteksi">
+        <p class="cfg-lead">Empat kanal, diperiksa dari yang paling <b>matang</b> ke yang paling <b>dini</b>, dan saling eksklusif — satu pair tidak pernah membunyikan dua kanal untuk gerakan yang sama. Hanya <b>FOMO Detector</b> yang menyalakan <code>is_fomo</code>; tiga kanal dini di bawahnya murni peringatan dan tidak menyentuh auto-trade, riwayat pump, maupun backtest.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">🚀 FOMO Detector <span class="tag-l" style="padding:1px 7px;border-radius:999px;font-size:9px">MEMICU AUTO-TRADE</span></div>
+    <label class="chk">
+      <input type="checkbox" id="fomoEnabled">
+      <span><span class="chk-txt">🚀 FOMO / Pump detector</span>
+      <span class="hint">Deteksi coin yang sedang <b>meledak</b> (harga + volume naik mendadak) &amp; kirim alert 🚀 ke Telegram. Independen dari sinyal BUY/SELL.</span></span>
+    </label>
     <div class="row" style="align-items:flex-start">
       <div class="field">
         <label>Ambang lonjakan harga (%)</label>
@@ -1438,10 +1588,89 @@ INDEX_HTML = r"""<!doctype html>
         <input type="number" id="fomoSlowVol" min="1" step="0.5">
         <div class="hint">Default 1.5× rata-rata (lebih longgar dari jendela cepat).</div>
       </div>
+    </div>
+
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">⚠️ Peringatan pump DINI</div>
+    <div class="hint">Ambang FOMO di atas menurut definisinya baru berbunyi <i>setelah</i> +6% terjadi — terukur, median pump sudah naik <b>7,3%</b> saat alertnya keluar. Kanal ini berbunyi di separuh jalan.</div>
+    <div class="row" style="align-items:flex-start">
+      <div class="field">
+        <label class="chk"><input type="checkbox" id="fomoEarlyEnabled"> <span class="chk-txt">Aktifkan peringatan dini</span></label>
+      </div>
+      <div class="field">
+        <label>Ambang lonjakan dini (%)</label>
+        <input type="number" id="fomoEarlyPct" min="0.5" step="0.5">
+        <div class="hint">Default +3% (separuh ambang FOMO penuh).</div>
+      </div>
+      <div class="field">
+        <label>Ambang volume dini (×)</label>
+        <input type="number" id="fomoEarlyVol" min="1" step="0.5">
+        <div class="hint">Default 2× rata-rata.</div>
+      </div>
+    </div>
+
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">👀 Deteksi AKUMULASI (pra-pump)</div>
+    <div class="hint">Satu-satunya detektor yang bisa berbunyi <b>sebelum harga bergerak</b>: volume masuk deras sementara harga masih diam. Karena paling dini, ia juga paling sering salah — perlakukan sebagai petunjuk, bukan sinyal.</div>
+    <div class="row" style="align-items:flex-start">
+      <div class="field">
+        <label class="chk"><input type="checkbox" id="accumEnabled">
+          <span><span class="chk-txt">Aktifkan deteksi</span>
+          <span class="hint">Tetap jalan &amp; tercatat di log walau notifikasi mati. Sakelar kirim-Telegram-nya pindah ke tab <b>🔔 Alert</b>.</span></span></label>
+      </div>
+      <div class="field">
+        <label>Ambang volume (×)</label>
+        <input type="number" id="accumVol" min="1" step="0.5">
+        <div class="hint">Default 2× rata-rata.</div>
+      </div>
+      <div class="field">
+        <label>Gerak harga maks — jendela cepat (%)</label>
+        <input type="number" id="accumMaxPct" min="0.1" step="0.5">
+        <div class="hint">Default 2%. Di atas ini harganya sudah gerak = bukan akumulasi.</div>
+      </div>
+      <div class="field">
+        <label>Gerak harga maks — jendela lambat (%)</label>
+        <input type="number" id="accumMaxSlowPct" min="0.1" step="0.5">
+        <div class="hint">Default 5%. Tanpa syarat kedua ini, dataran datar di <b>puncak</b> pump ikut lolos sebagai "akumulasi".</div>
+      </div>
+      <div class="field">
+        <label>RSI maksimum</label>
+        <input type="number" id="accumRsiMax" min="1" max="100" step="1">
+        <div class="hint">Default 70. RSI panas = gerakan sudah dimulai.</div>
+      </div>
+    </div>
+
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">🔎 Pra-alert (watchlist yang skornya menanjak)</div>
+    <div class="hint">Terukur dari log: <b>2.366</b> slot watchlist berbanding <b>23</b> slot alert penuh dalam 1.584 scan — 99% deteksi awal berhenti di dashboard dan tidak pernah sampai Telegram. Yang dikirim hanya kandidat yang skornya <b>naik berturut-turut</b>, karena arah perubahan skor membedakan setup yang matang dari yang cuma menggantung di angka sama.</div>
+    <div class="row" style="align-items:flex-start">
+      <div class="field">
+        <label>Skor minimum</label>
+        <input type="number" id="prealertScore" min="0" max="100" step="1">
+        <div class="hint">Default 75 (alert penuh butuh <span id="lvl1Hint">85</span>).</div>
+      </div>
+      <div class="field">
+        <label>Kenaikan skor minimum</label>
+        <input type="number" id="prealertMinDelta" min="1" step="1">
+        <div class="hint">Default 3 poin selama rentetan naik.</div>
+      </div>
+    </div>
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">💧 Likuiditas — vonis tradability FOMO</div>
+    <div class="hint">Dua angka ini <b>tidak lagi menahan</b> alert 🚀 — sejak FOMO jadi sinyal <i>peringatan</i>, hasil ukurnya dibawa <b>di dalam</b> pesan (spread · depth · breakeven) supaya kamu yang memutuskan. Keduanya tetap jadi vonis layak-trading yang dibaca <code>paper_trade</code> &amp; riwayat alert.</div>
+    <div class="row" style="align-items:flex-start">
       <div class="field">
         <label>Spread maksimum alert FOMO (%)</label>
         <input type="number" id="fomoMaxSpread" min="0" step="0.1">
-        <div class="hint">Default <b>1,0%</b>. Alert 🚀 ditahan bila spread order book di atas ini — bukan seleranya ketat, tapi aritmetika: breakeven = fee <span id="feeHint">0,3</span>%×2 + spread, dan trade pump ~30 menit cuannya biasa +0,5…+4%. Spread 2% berarti breakeven 2,6%, di atas hampir seluruh distribusi itu. Alert teknikal tidak terpengaruh (dibatasi <span id="capHint">3</span>% umum).</div>
+        <div class="hint">Default <b>1,0%</b>. Aritmetikanya: breakeven = fee <span id="feeHint">0,3</span>%×2 + spread, sedangkan trade pump ~30 menit cuannya biasa +0,5…+4%. Spread 2% berarti breakeven 2,6% — di atas hampir seluruh distribusi itu. Alert teknikal dibatasi ambang umum <span id="capHint">3</span>%.</div>
       </div>
       <div class="field">
         <label>Kedalaman buku minimum FOMO (IDR)</label>
@@ -1449,7 +1678,52 @@ INDEX_HTML = r"""<!doctype html>
         <div class="hint">Default 50 jt (10 level teratas, bid+ask). Pump menarik banyak peserta ke buku yang sama sekaligus.</div>
       </div>
     </div>
-    <div class="cfg-sec">🎯 Simulasi FOMO (beli pump → jual otomatis)</div>
+        </div>
+      </section>
+
+      <!-- ===== Tab: Alert (kirim ke Telegram) ===== -->
+      <section class="cfg-pane" data-pane="alert">
+        <p class="cfg-lead">Sakelar khusus <b>pengiriman ke Telegram</b>, satu per kanal. Mematikan salah satu di sini <b>tidak</b> mematikan deteksinya — dashboard, auto-trade, FOMO-sim, riwayat pump, dan riwayat alert/win-rate tetap jalan persis seperti biasa, cuma pesannya yang ditahan.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">🔔 Kirim ke Telegram per kanal</div>
+        <label class="chk">
+          <input type="checkbox" id="alertTechnicalEnabled">
+          <span><span class="chk-txt">Alert Teknikal (BUY/SELL)</span>
+          <span class="hint">Sinyal level ≥1 (URGENT/EXTREME) tetap dihitung &amp; tampil di dashboard walau ini mati.</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="alertFomoEnabled">
+          <span><span class="chk-txt">🚀 Alert FOMO / Pump</span>
+          <span class="hint">Deteksi (dan pemicu auto-trade/fomo-sim/riwayat pump) tetap jalan; ini cuma pesan 🚀 ke Telegram.</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="alertFomoEarlyEnabled">
+          <span><span class="chk-txt">⚠️ Peringatan pump dini</span>
+          <span class="hint">Kanal dini (+3%/2×), independen dari FOMO penuh di atas.</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="accumNotify">
+          <span><span class="chk-txt">👀 Deteksi Akumulasi</span>
+          <span class="hint">Default <b>mati</b>: kanal ini menebak sebelum harga gerak, jadi paling sering bunyi tanpa berujung pump. Deteksinya sendiri diatur di tab Deteksi.</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="alertPrealertEnabled">
+          <span><span class="chk-txt">🔎 Pra-alert (skor menanjak)</span>
+          <span class="hint">99% kandidat pra-alert berhenti di dashboard; ini menahan sisanya yang lolos syarat kirim.</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="alertPriceEnabled">
+          <span><span class="chk-txt">🔔 Alert Harga Manual</span>
+          <span class="hint">Status "kena" tiap alert harga tetap tercatat di panelnya; ini cuma menahan notifikasi Telegram-nya.</span></span>
+        </label>
+        </div>
+      </section>
+
+      <!-- ===== Tab: Simulasi (uang bohongan) ===== -->
+      <section class="cfg-pane" data-pane="simulasi">
+        <p class="cfg-lead">Semua di tab ini <b>uang simulasi</b> — nol order dikirim ke Indodax. Gunanya mengukur strategi sebelum menaruh uang sungguhan di tab Auto-Trade.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">🎯 Simulasi FOMO (beli pump → jual otomatis)</div>
     <div class="field">
       <label>Strategi exit</label>
       <select id="fsimStrategy">
@@ -1458,19 +1732,17 @@ INDEX_HTML = r"""<!doctype html>
       </select>
       <div class="hint" id="fsimStrategyHint"></div>
     </div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="fsimAuto" style="width:auto">
-        🤖 Auto-buy tiap FOMO
-      </label>
-      <div class="hint">Otomatis buka posisi simulasi tiap pump baru terdeteksi. OFF = beli manual dari panel.</div>
-    </div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="fsimAutoSell" style="width:auto">
-        🤖 Auto-sell (eksekusi strategi exit)
-      </label>
-      <div class="hint">Jual otomatis saat TP/SL/trailing/time-cap kena. OFF = harga tetap dilacak tapi posisi hanya ditutup lewat tombol "Jual".</div>
+    <div class="row" style="align-items:flex-start">
+      <div class="field">
+        <label class="chk"><input type="checkbox" id="fsimAuto">
+          <span><span class="chk-txt">🤖 Auto-buy tiap FOMO</span>
+          <span class="hint">Otomatis buka posisi simulasi tiap pump baru terdeteksi. OFF = beli manual dari panel.</span></span></label>
+      </div>
+      <div class="field">
+        <label class="chk"><input type="checkbox" id="fsimAutoSell">
+          <span><span class="chk-txt">🤖 Auto-sell (eksekusi strategi exit)</span>
+          <span class="hint">Jual otomatis saat TP/SL/trailing/time-cap kena. OFF = harga tetap dilacak tapi posisi hanya ditutup lewat tombol "Jual".</span></span></label>
+      </div>
     </div>
     <div class="row" style="align-items:flex-start">
       <div class="field">
@@ -1513,34 +1785,49 @@ INDEX_HTML = r"""<!doctype html>
       <div class="hint">Jual paksa setelah sekian menit (momentum habis). 0 = off.</div>
     </div>
 
-    <div class="cfg-sec">🤖 Auto-Trade (ORDER SUNGGUHAN ke Indodax)</div>
+        </div>
+
+        <div class="cfg-group">
+        <div class="cfg-sec">📈 Daftar FOMO (grafik historis semua event FOMO)</div>
+    <div class="field">
+      <label>Keep scan (jam)</label>
+      <input type="number" id="fhistKeepHours" min="0.5" max="168" step="0.5">
+      <div class="hint">Lama pelacakan harga &amp; volume tiap pump terdeteksi — <b>dibeli atau tidak</b>. Dipakai untuk grafik historis (entry/low/high/peak volume) di panel Daftar FOMO. Default 6 jam.</div>
+    </div>
+    <label class="chk" style="margin-top:13px">
+      <input type="checkbox" id="fhistTakeoutBtn">
+      <span><span class="chk-txt">Tampilkan tombol "Take Out"</span>
+      <span class="hint">Tombol untuk menghentikan pelacakan satu pump lebih awal di panel Daftar FOMO. Matikan kalau tidak ingin tak sengaja memotong pengamatan. Pelacakan tetap jalan normal; command Telegram <code>/fomotakeout</code> tidak terpengaruh.</span></span>
+    </label>
+        </div>
+      </section>
+
+      <!-- ===== Tab: Auto-Trade (UANG SUNGGUHAN) ===== -->
+      <section class="cfg-pane" data-pane="autotrade">
+        <p class="cfg-lead">⚠️ Satu-satunya tab yang bisa <b>memindahkan uang sungguhan</b>. Aturannya cuma satu: pump <b>new entry</b> yang coin-nya belum dipegang → beli → pasang limit sell di +margin. Tidak ada stop-loss dan tidak ada batas jumlah posisi.</p>
+        <div class="cfg-group risk">
+        <div class="cfg-sec">🤖 Auto-Trade (ORDER SUNGGUHAN ke Indodax)</div>
     <div id="atCredBox" class="hint" style="margin-bottom:10px"></div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="atEnabled" style="width:auto">
-        Aktifkan auto-trade
-      </label>
-      <div class="hint">Master switch. OFF = tidak ada order apa pun, apa pun isi setting di bawah.</div>
-    </div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="atDryRun" style="width:auto">
-        🧪 Dry run (jangan kirim order)
-      </label>
-      <div class="hint"><b>Biarkan ON dulu.</b> Semua keputusan dihitung &amp; dicatat di panel + log, tapi tidak satu pun order dikirim ke Indodax. Matikan hanya kalau kamu sudah lihat keputusannya benar.</div>
-    </div>
+    <label class="chk">
+      <input type="checkbox" id="atEnabled">
+      <span><span class="chk-txt">Aktifkan auto-trade</span>
+      <span class="hint">Master switch. OFF = tidak ada order apa pun, apa pun isi setting di bawah.</span></span>
+    </label>
+    <label class="chk" style="margin-top:13px">
+      <input type="checkbox" id="atDryRun">
+      <span><span class="chk-txt">🧪 Dry run (jangan kirim order)</span>
+      <span class="hint"><b>Biarkan ON dulu.</b> Semua keputusan dihitung &amp; dicatat di panel + log, tapi tidak satu pun order dikirim ke Indodax. Matikan hanya kalau kamu sudah lihat keputusannya benar.</span></span>
+    </label>
     <div class="row" style="align-items:flex-start">
       <div class="field">
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-          <input type="checkbox" id="atBuy" style="width:auto"> Auto-buy
-        </label>
-        <div class="hint">Beli tiap pump new entry yang coin-nya belum dipegang.</div>
+        <label class="chk"><input type="checkbox" id="atBuy">
+          <span><span class="chk-txt">Auto-buy</span>
+          <span class="hint">Beli tiap pump new entry yang coin-nya belum dipegang.</span></span></label>
       </div>
       <div class="field">
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-          <input type="checkbox" id="atSell" style="width:auto"> Auto-sell
-        </label>
-        <div class="hint">Pasang limit sell di target begitu pembelian terisi.</div>
+        <label class="chk"><input type="checkbox" id="atSell">
+          <span><span class="chk-txt">Auto-sell</span>
+          <span class="hint">Pasang limit sell di target begitu pembelian terisi.</span></span></label>
       </div>
     </div>
     <div class="row" style="align-items:flex-start">
@@ -1585,43 +1872,60 @@ INDEX_HTML = r"""<!doctype html>
         <div class="hint">Saldo coin di bawah ini dianggap "tidak dipegang", supaya sisa receh tidak memblokir pair selamanya.</div>
       </div>
     </div>
+    <div class="row" style="align-items:flex-start">
+      <div class="field">
+        <label>Lewati beli bila spread &gt; (%)</label>
+        <input type="number" id="atMaxSpread" min="0" max="50" step="0.5">
+        <div class="hint"><b>0 = jangan pernah lewati.</b> Diukur pada 220 pump 4-10 Ags: &le;1% memberi 50,8%, &le;2% memberi 56,5% hit +10%.</div>
+      </div>
+      <div class="field">
+        <label>Depth buku minimum (IDR)</label>
+        <input type="number" id="atMinDepth" min="0" step="1000000">
+        <div class="hint"><b>0 = mati.</b> Depth tidak terukur &rarr; tidak beli (fail-closed). Order market ke buku tipis terisi jauh di atas harga sinyal.</div>
+      </div>
+    </div>
     <div class="field">
-      <label>Lewati beli bila spread &gt; (%)</label>
-      <input type="number" id="atMaxSpread" min="0" max="50" step="0.5">
-      <div class="hint"><b>0 = jangan pernah lewati</b> (sesuai aturan "selalu buy saat new entry").</div>
+      <label><input type="checkbox" id="atRepeatBuy"> Boleh beli pair yang sama berulang dalam satu pump</label>
+      <div class="hint">
+        <b>OFF</b> = hanya pump "new entry" (satu beli per pump).
+        <b>ON</b> = beli lagi tiap deteksi, asal coin tidak sedang dipegang &mdash; guard saldo tetap berlaku, jadi polanya beli &rarr; target terisi &rarr; boleh beli lagi.<br>
+        Simulasi 165 alert 4-10 Ags (modal Rp100rb, target +10%, biaya penuh):
+        OFF <b>+Rp30.910</b> (35 beli) &middot; ON <b>+Rp165.058</b> (63 beli).
+        Hit per notifikasi naik dari 64,3% (alert ke-1) ke 89,6% (alert ke-5+).<br>
+        <b>Peringatan:</b> angka itu dari 7 hari pasar NAIK. Untung dibatasi +10%, rugi tidak dibatasi (tidak ada stop-loss).
+        Bila win-rate turun ~81% &rarr; ~70%, totalnya berbalik negatif.
+      </div>
     </div>
 
-    <div class="cfg-sec">📈 Daftar FOMO (grafik historis semua event FOMO)</div>
-    <div class="field">
-      <label>Keep scan (jam)</label>
-      <input type="number" id="fhistKeepHours" min="0.5" max="168" step="0.5">
-      <div class="hint">Lama pelacakan harga &amp; volume tiap pump terdeteksi — <b>dibeli atau tidak</b>. Dipakai untuk grafik historis (entry/low/high/peak volume) di panel Daftar FOMO. Default 6 jam.</div>
-    </div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="fhistTakeoutBtn" style="width:auto">
-        Tampilkan tombol "Take Out"
-      </label>
-      <div class="hint">Tombol untuk menghentikan pelacakan satu pump lebih awal di panel Daftar FOMO. Matikan kalau tidak ingin tak sengaja memotong pengamatan. Pelacakan tetap jalan normal; command Telegram <code>/fomotakeout</code> tidak terpengaruh.</div>
-    </div>
+        </div>
+      </section>
 
-    <div class="cfg-sec">📨 Telegram</div>
+      <!-- ===== Tab: Telegram ===== -->
+      <section class="cfg-pane" data-pane="telegram">
+        <p class="cfg-lead">Tujuan pengiriman semua alert. Dua field ini <b>tidak</b> ikut ter-reset dan tidak ikut tersimpan ke preset.</p>
+        <div class="cfg-group">
+        <div class="cfg-sec">📨 Telegram</div>
     <div class="field">
       <label>Bot Token</label>
       <input type="password" id="botToken" placeholder="123456:ABC-...">
     </div>
-    <div class="field" style="margin-bottom:0">
+    <div class="field" style="margin-top:13px">
       <label>Chat ID</label>
       <input type="text" id="chatId" placeholder="123456789">
     </div>
+        </div>
+      </section>
+
+      </div><!-- /cfg-main -->
+    </div><!-- /cfg-body -->
     <div class="modal-actions">
       <button class="btn-danger" id="cfgReset">↺ Reset default</button>
+      <div class="hint" style="margin:0;flex:1 1 auto;min-width:170px">Reset hanya field tuning. Bot Token, Chat ID, status ON/OFF &amp; sakelar auto-trade tetap.</div>
       <div style="display:flex;gap:10px">
         <button class="btn-ghost" id="cfgCancel">Tutup</button>
         <button class="btn-primary" id="cfgSave">Simpan semua</button>
       </div>
     </div>
-    <div class="hint" style="margin-top:10px">Reset hanya field tuning (timeframe, interval, log, favorit). Bot Token, Chat ID, & status ON/OFF tetap.</div>
   </div>
 </div>
 
@@ -1643,7 +1947,10 @@ let signals = [];
 let favData = {favorites:[], available:[], market:[]};
 
 // Toggle per segmen: sembunyikan panel & lewati polling saat off.
-const MODULE_KEYS = ["signals","favorites","movers","orderbook","price_alerts","calculator","performance","simulation","fomo_sim","fomo_history","paper_trade","auto_trade","history","log"];
+// "radar", "fomo_early", "accumulation" dan "prealert" tidak punya panel sendiri
+// — keempatnya murni segmen BACKEND (deteksi & kanal alert). applyModules() aman
+// untuk key tanpa panel karena penjaga `if(el)` di bawah.
+const MODULE_KEYS = ["signals","favorites","movers","orderbook","price_alerts","calculator","performance","simulation","radar","fomo_early","accumulation","prealert","fomo_sim","fomo_history","paper_trade","auto_trade","history","log"];
 let modules = {};
 function modEnabled(name){ return modules[name] !== false; }
 function applyModules(m){
@@ -1704,6 +2011,120 @@ new MutationObserver((muts)=>{
 }).observe(document.documentElement, {childList:true, subtree:true});
 window.addEventListener("resize", capAllTables);
 
+// ── Kolom tabel bisa disortir ────────────────────────────────────────────
+// Klik header untuk urutkan; klik lagi untuk balik arah. State disimpan per
+// tabel (kunci dari id tbody, karena beberapa tabel tak punya id sendiri) dan
+// diterapkan ulang otomatis tiap tbody-nya ditulis ulang oleh salah satu dari
+// belasan fungsi refresh — lewat observer global yang sama polanya dengan
+// capAllTables di atas, supaya sort tidak "lupa" tiap kali data diperbarui.
+const tableSortState = {};
+function tableSortKey(table){
+  if(!table.dataset.sortKey){
+    const tb = table.querySelector("tbody");
+    table.dataset.sortKey = (tb && tb.id) ? tb.id : "t" + Math.random().toString(36).slice(2);
+  }
+  return table.dataset.sortKey;
+}
+// Angka Indonesia pakai "." ribuan + "," desimal; angka mentah dari JS (persen,
+// qty) pakai "." desimal apa adanya. "%" di akhir teks asli membedakan mana
+// yang mana, supaya "8.005%" tidak salah dibaca sebagai "8005".
+function numberFromCellText(orig){
+  const isPct = /%$/.test(orig);
+  let s = orig.replace(/Rp\s*/g,"").replace(/[%+]/g,"").trim();
+  if(!/^-?[\d.,]+$/.test(s)) return NaN;
+  if(s.includes(",")) s = s.replace(/\./g,"").replace(",", ".");
+  else if(!isPct && /^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g,"");
+  return parseFloat(s);
+}
+function cellSortValue(td){
+  if(!td) return null;
+  if(td.dataset.sort !== undefined){
+    const raw = td.dataset.sort.trim();
+    if(raw === "") return null;
+    const n = Number(raw);
+    return isNaN(n) ? raw.toLowerCase() : n;
+  }
+  const txt = td.textContent.trim();
+  if(!txt || txt === "—" || txt === "-") return null;
+  const n = numberFromCellText(txt);
+  return isNaN(n) ? txt.toLowerCase() : n;
+}
+function updateSortIndicators(table){
+  const state = tableSortState[tableSortKey(table)];
+  table.querySelectorAll("thead th.sortable").forEach((th,i)=>{
+    const real = Number(th.dataset.colIdx);
+    th.classList.toggle("sort-asc", !!state && state.col===real && state.dir==="asc");
+    th.classList.toggle("sort-desc", !!state && state.col===real && state.dir==="desc");
+    const arrow = th.querySelector(".sort-arrow");
+    if(arrow){
+      const want = (state && state.col===real) ? (state.dir==="asc"?"▲":"▼") : "▲▼";
+      // Set hanya kalau berubah — textContent selalu ganti text node (childList
+      // mutation) walau isinya sama, dan observer di bawah mengamati childList:
+      // set tanpa syarat berarti observer melihat "ada mutasi" → panggil ulang
+      // fungsi ini → set lagi → mutasi lagi → loop tak berhenti, UI hang.
+      if(arrow.textContent !== want) arrow.textContent = want;
+    }
+  });
+}
+function applyTableSort(table){
+  const state = tableSortState[tableSortKey(table)];
+  if(!state) return;
+  const tbody = table.querySelector("tbody");
+  if(!tbody) return;
+  const rows = Array.from(tbody.children).filter(r=>r.tagName==="TR");
+  // Baris placeholder ("Belum ada …") pakai 1 sel colspan — jangan diacak.
+  if(rows.length < 2 || rows.some(r=>r.children.length<=1)) { updateSortIndicators(table); return; }
+  const withVal = rows.map(r => ({r, v: cellSortValue(r.children[state.col])}));
+  withVal.sort((a,b)=>{
+    if(a.v===null && b.v===null) return 0;
+    if(a.v===null) return 1;
+    if(b.v===null) return -1;
+    let cmp = (typeof a.v==="number" && typeof b.v==="number")
+      ? a.v-b.v : String(a.v).localeCompare(String(b.v), "id-ID");
+    return state.dir==="asc" ? cmp : -cmp;
+  });
+  // Idempoten dengan sengaja: kalau urutan sudah sesuai, jangan sentuh DOM —
+  // ini yang mencegah observer di atas memicu dirinya sendiri berulang saat
+  // reorder-nya sendiri terdeteksi sebagai mutasi baru.
+  const already = withVal.every((x,i)=> x.r === rows[i]);
+  if(!already) withVal.forEach(x => tbody.appendChild(x.r));
+  updateSortIndicators(table);
+}
+function initSortableTables(){
+  document.querySelectorAll("table.histtable").forEach(table=>{
+    const thead = table.querySelector("thead"), tbody = table.querySelector("tbody");
+    if(!thead || !tbody) return;
+    thead.querySelectorAll("th").forEach((th,i)=>{
+      if(th.classList.contains("no-sort") || !th.textContent.trim()) return;
+      th.classList.add("sortable");
+      th.dataset.colIdx = i;
+      th.appendChild(Object.assign(document.createElement("span"), {className:"sort-arrow", textContent:"▲▼"}));
+      th.addEventListener("click", ()=>{
+        const key = tableSortKey(table);
+        const cur = tableSortState[key];
+        const dir = (cur && cur.col===i && cur.dir==="asc") ? "desc" : "asc";
+        tableSortState[key] = {col:i, dir};
+        applyTableSort(table);
+      });
+    });
+  });
+}
+new MutationObserver((muts)=>{
+  const tables = new Set();
+  for(const m of muts){
+    const t = m.target;
+    if(!t || t.nodeType!==1 || !t.closest) continue;
+    // Hanya mutasi di dalam <tbody> (baris data ditulis ulang oleh refresh*())
+    // yang perlu memicu sort ulang — perubahan di <thead> (label kolom, panah
+    // sort) sengaja diabaikan, supaya updateSortIndicators() di atas tidak
+    // memicu observer ini memanggil dirinya sendiri lagi.
+    if(!t.closest("tbody")) continue;
+    const table = t.closest("table.histtable");
+    if(table && tableSortState[tableSortKey(table)]) tables.add(table);
+  }
+  tables.forEach(applyTableSort);
+}).observe(document.documentElement, {childList:true, subtree:true});
+
 function toast(msg, err){
   const t = $("toast"); t.textContent = msg;
   t.className = "toast show" + (err ? " err" : "");
@@ -1759,8 +2180,24 @@ async function refreshStatus(){
       $("fomoSlowHours").value = d.fomo_slow_window_hours;
       $("fomoSlowPct").value = d.fomo_slow_price_pct;
       $("fomoSlowVol").value = d.fomo_slow_vol_mult;
+      $("fomoEarlyEnabled").checked = !!d.fomo_early_enabled;
+      $("fomoEarlyPct").value = d.fomo_early_price_pct;
+      $("fomoEarlyVol").value = d.fomo_early_vol_mult;
+      $("accumEnabled").checked = !!d.accum_enabled;
+      $("accumNotify").checked = !!d.accum_notify;
+      $("accumVol").value = d.accum_vol_mult;
+      $("accumMaxPct").value = d.accum_max_price_pct;
+      $("accumMaxSlowPct").value = d.accum_max_slow_pct;
+      $("accumRsiMax").value = d.accum_rsi_max;
+      $("prealertScore").value = d.prealert_score;
+      $("prealertMinDelta").value = d.prealert_min_delta;
       $("fomoMaxSpread").value = d.fomo_max_spread_pct;
       $("fomoMinDepth").value = d.fomo_min_depth_idr;
+      $("alertTechnicalEnabled").checked = !!d.alert_technical_enabled;
+      $("alertFomoEnabled").checked = !!d.alert_fomo_enabled;
+      $("alertFomoEarlyEnabled").checked = !!d.alert_fomo_early_enabled;
+      $("alertPrealertEnabled").checked = !!d.alert_prealert_enabled;
+      $("alertPriceEnabled").checked = !!d.alert_price_enabled;
       $("feeHint").textContent = String(d.fee_taker_pct).replace(".",",");
       $("capHint").textContent = String(d.max_spread_pct_cap).replace(".",",");
       $("fomoMaxSpread").max = d.max_spread_pct_cap;
@@ -1794,6 +2231,8 @@ async function refreshStatus(){
       $("atOrderType").value = d.auto_trade_order_type || "market";
       $("atSlip").value = d.auto_trade_slip_pct;
       $("atMaxSpread").value = d.auto_trade_max_spread_pct;
+      $("atMinDepth").value = d.auto_trade_min_depth_idr;
+      $("atRepeatBuy").checked = !!d.auto_trade_repeat_buy;
       $("atDust").value = d.auto_trade_dust_idr;
       $("atCredBox").innerHTML = d.auto_trade_configured
         ? ("✅ Kredensial Indodax terbaca dari <b>" + esc(d.auto_trade_cred_source) + "</b>.")
@@ -1808,6 +2247,13 @@ async function refreshStatus(){
     }
 
     $("pairs").textContent = d.last_pairs || (on ? "…" : 0);
+    // "Dipantau" = universe; yang benar-benar discan tiap siklus lebih sedikit
+    // (inti tiap siklus + promosi radar + giliran tier luas).
+    const si = d.last_scan_info || {};
+    $("pairsBreak").textContent = si.scanned
+      ? ("discan/siklus: " + si.scanned + " (inti " + (si.core||0)
+         + " + radar " + (si.promoted||0) + " + gilir " + (si.rotating||0) + ")")
+      : "";
     $("lastScan").textContent = fmtTime(d.last_scan_ts);
     $("dur").textContent = d.last_duration ? d.last_duration + "s" : "—";
     $("sent").textContent = d.total_sent ?? 0;
@@ -2271,10 +2717,10 @@ async function refreshAutoTrade(){
         <td><b>${esc(p.display)}</b>${p.dry_run?" <span class='sub'>🧪</span>":""}</td>
         <td>${esc(p.entry)}</td>
         <td class="sub">${Number(p.qty).toFixed(8)}</td>
-        <td><b>${esc(p.target)}</b> <span class="sub">+${String(p.margin_pct).replace(".",",")}%</span></td>
+        <td data-sort="${p.margin_pct}"><b>${esc(p.target)}</b> <span class="sub">+${String(p.margin_pct).replace(".",",")}%</span></td>
         <td>${esc(p.last)}</td>
         <td class="sub">${p.to_target_pct>0?"+":""}${String(p.to_target_pct).replace(".",",")}%</td>
-        <td style="color:${col}">${p.pnl_net>=0?"+":""}${fmtIDR(p.pnl_net)} <span class="sub">(${p.pnl_net_pct}%)</span></td>
+        <td data-sort="${p.pnl_net_pct}" style="color:${col}">${p.pnl_net>=0?"+":""}${fmtIDR(p.pnl_net)} <span class="sub">(${p.pnl_net_pct}%)</span></td>
         <td class="sub">${sellCell}</td>
         <td><button class="btn-ghost" style="color:var(--danger)" onclick='atSellNow(${p.id}, ${JSON.stringify(p.display)})'>Jual pasar</button></td>
       </tr>`;
@@ -2332,7 +2778,11 @@ async function refreshFomoSim(){
     // Kolom ke-4 berganti arti antar strategi — headernya ikut, kalau tidak
     // "Puncak" akan menampilkan harga target dan diam-diam salah dibaca.
     const th = document.querySelector("#fsimOpenTable thead th:nth-child(4)");
-    if(th) th.textContent = d.strategy==="target" ? "Target jual" : "Puncak";
+    if(th){
+      const arrow = th.querySelector(".sort-arrow");
+      th.textContent = d.strategy==="target" ? "Target jual" : "Puncak";
+      if(arrow) th.appendChild(arrow);
+    }
     const bep = "<br><b>BEP</b> = breakeven: kenaikan harga yang cuma menutup fee + spread. "
       + "Kalau BEP lebih besar dari cuan yang biasa kamu ambil, posisinya rugi secara struktural "
       + "sebelum arahnya benar atau salah.";
@@ -2372,8 +2822,8 @@ async function refreshFomoSim(){
         <td class="sub">${esc(p.entry)}</td>
         <td>${esc(p.last)}</td>
         ${p.strategy==="target"
-          ? `<td class="sub"><b>${esc(p.target)}</b> <span style="color:var(--muted)">+${p.target_pct}%</span><br><span class="sub">sisa ${p.to_target_pct>0?"+":""}${p.to_target_pct}%</span></td>`
-          : `<td class="sub">${esc(p.peak)} <span style="color:var(--ok)">+${p.peak_gain_pct}%</span></td>`}
+          ? `<td class="sub" data-sort="${p.to_target_pct}"><b>${esc(p.target)}</b> <span style="color:var(--muted)">+${p.target_pct}%</span><br><span class="sub">sisa ${p.to_target_pct>0?"+":""}${p.to_target_pct}%</span></td>`
+          : `<td class="sub" data-sort="${p.peak_gain_pct}">${esc(p.peak)} <span style="color:var(--ok)">+${p.peak_gain_pct}%</span></td>`}
         <td class="sub" title="${p.cost_known?"spread "+p.spread_pct+"%":"spread tidak terukur"}">${p.breakeven_pct}%${p.cost_known?"":" ⚠️"}</td>
         <td style="color:${col};font-weight:700">${sign}${fmtIDR(p.pnl_net)}</td>
         <td style="color:${col};font-weight:700">${sign}${p.pnl_net_pct}%</td>
@@ -2482,9 +2932,9 @@ async function refreshFomoHistory(){
     $("fhistScanningBody").innerHTML = scanning.length ? scanning.map(r=>`<tr>
         <td><b>${esc(r.display)}</b>${r.fomo_pct?` <span class="sub">🚀+${r.fomo_pct}%</span>`:""}</td>
         <td class="sub">${esc(r.entry)}</td>
-        <td>${esc(r.low)} <span class="sub">${r.low_pct}%</span></td>
-        <td>${esc(r.high)} <span style="color:var(--ok)">+${r.high_pct}%</span></td>
-        <td>${esc(r.last)} ${changeCell(r)}</td>
+        <td data-sort="${r.low_pct}">${esc(r.low)} <span class="sub">${r.low_pct}%</span></td>
+        <td data-sort="${r.high_pct}">${esc(r.high)} <span style="color:var(--ok)">+${r.high_pct}%</span></td>
+        <td data-sort="${r.change_pct}">${esc(r.last)} ${changeCell(r)}</td>
         <td class="sub">${fmtVol(r.peak_vol_idr)}</td>
         <td class="sub">${r.remaining_hours}j / ${r.keep_hours}j</td>
         <td>${histChart(r.ticks, r.entry_raw, 150, 40)}</td>
@@ -2497,9 +2947,9 @@ async function refreshFomoHistory(){
     $("fhistDoneBody").innerHTML = done.length ? done.map(r=>`<tr>
         <td><b>${esc(r.display)}</b>${r.fomo_pct?` <span class="sub">🚀+${r.fomo_pct}%</span>`:""}${r.taken_out?' <span class="sub">✋ take out</span>':""}</td>
         <td class="sub">${esc(r.entry)}</td>
-        <td>${esc(r.low)} <span class="sub">${r.low_pct}%</span></td>
-        <td>${esc(r.high)} <span style="color:var(--ok)">+${r.high_pct}%</span></td>
-        <td>${esc(r.last)} ${changeCell(r)}</td>
+        <td data-sort="${r.low_pct}">${esc(r.low)} <span class="sub">${r.low_pct}%</span></td>
+        <td data-sort="${r.high_pct}">${esc(r.high)} <span style="color:var(--ok)">+${r.high_pct}%</span></td>
+        <td data-sort="${r.change_pct}">${esc(r.last)} ${changeCell(r)}</td>
         <td class="sub">${fmtVol(r.peak_vol_idr)}</td>
         <td class="sub">${r.elapsed_hours}j</td>
         <td>${histChart(r.ticks, r.entry_raw, 150, 40)}</td>
@@ -2654,6 +3104,79 @@ $("gearBtn").addEventListener("click", openCfg);
 $("cfgClose").addEventListener("click", closeCfg);
 $("cfgCancel").addEventListener("click", closeCfg);
 $("overlay").addEventListener("click", (e)=>{ if(e.target === $("overlay")) closeCfg(); });
+document.addEventListener("keydown", (e)=>{ if(e.key === "Escape" && cfgOpen) closeCfg(); });
+
+// --- Tab konfigurasi -------------------------------------------------------
+// Tab terakhir diingat di localStorage: menyetel satu angka lalu membukanya
+// lagi untuk mengecek hasilnya adalah pola pemakaian yang normal, dan kembali
+// ke tab pertama tiap kali membuat itu terasa seperti kehilangan tempat.
+function showTab(name){
+  document.querySelectorAll("#cfgNav button").forEach(b=>{
+    b.classList.toggle("on", b.dataset.tab === name);
+  });
+  document.querySelectorAll(".cfg-pane").forEach(p=>{
+    p.classList.toggle("on", p.dataset.pane === name);
+  });
+  $("cfgMain").scrollTop = 0;
+  try{ localStorage.setItem("ews_cfg_tab", name); }catch(e){}
+}
+document.querySelectorAll("#cfgNav button").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    const s = $("cfgSearch");
+    if(s.value){ s.value = ""; cfgSearch(""); }   // pindah tab = keluar dari mode cari
+    showTab(b.dataset.tab);
+  });
+});
+(function(){
+  let saved = null;
+  try{ saved = localStorage.getItem("ews_cfg_tab"); }catch(e){}
+  if(saved && document.querySelector('.cfg-pane[data-pane="'+saved+'"]')) showTab(saved);
+})();
+
+// --- Pencarian setting -----------------------------------------------------
+// Menyaring LINTAS tab: dengan ~60 field, mengingat "ambang volume itu di tab
+// mana" jauh lebih sulit daripada mengetik "volume". Saat mencari, seluruh
+// pane ditampilkan dan hanya field yang cocok disisakan; mengosongkan kotak
+// mengembalikan tampilan tab seperti semula.
+// Satuan yang disaring ditandai sekali di muka. Menghitung ulang lewat selector
+// per grup sempat membuat grup kosong tetap tampil: sebuah .chk BERSARANG di
+// dalam .field yang sudah disembunyikan tetap punya display "" sendiri, jadi
+// pengecekan "ada yang terlihat?" selalu benar. Menandai satuannya menghapus
+// ambiguitas itu — yang dicek persis himpunan yang disembunyikan.
+document.querySelectorAll(
+  ".cfg-group .field, .cfg-group > .chk, .cfg-group .mod-grid label"
+).forEach(u=> u.dataset.cfgUnit = "1");
+
+function cfgSearch(q){
+  q = (q || "").trim().toLowerCase();
+  const panes = document.querySelectorAll(".cfg-pane");
+  const groups = document.querySelectorAll(".cfg-group");
+  const units = document.querySelectorAll("[data-cfg-unit]");
+  if(!q){
+    units.forEach(u=> u.style.display = "");
+    groups.forEach(g=> g.style.display = "");
+    document.querySelectorAll(".cfg-lead").forEach(el=> el.style.display = "");
+    $("cfgNoHit").style.display = "none";
+    const active = document.querySelector("#cfgNav button.on");
+    showTab(active ? active.dataset.tab : "umum");
+    return;
+  }
+  let hits = 0;
+  panes.forEach(p=> p.classList.add("on"));
+  document.querySelectorAll(".cfg-lead").forEach(el=> el.style.display = "none");
+  units.forEach(u=>{
+    const ok = u.textContent.toLowerCase().includes(q);
+    u.style.display = ok ? "" : "none";
+    if(ok) hits++;
+  });
+  groups.forEach(g=>{
+    const vis = Array.from(g.querySelectorAll("[data-cfg-unit]"))
+      .some(u=> u.style.display !== "none");
+    g.style.display = vis ? "" : "none";
+  });
+  $("cfgNoHit").style.display = hits ? "none" : "";
+}
+$("cfgSearch").addEventListener("input", (e)=> cfgSearch(e.target.value));
 
 $("cfgSave").addEventListener("click", async ()=>{
   const payload = {
@@ -2667,8 +3190,24 @@ $("cfgSave").addEventListener("click", async ()=>{
     fomo_slow_window_hours: parseFloat($("fomoSlowHours").value),
     fomo_slow_price_pct: parseFloat($("fomoSlowPct").value),
     fomo_slow_vol_mult: parseFloat($("fomoSlowVol").value),
+    fomo_early_enabled: $("fomoEarlyEnabled").checked,
+    fomo_early_price_pct: parseFloat($("fomoEarlyPct").value),
+    fomo_early_vol_mult: parseFloat($("fomoEarlyVol").value),
+    accum_enabled: $("accumEnabled").checked,
+    accum_notify: $("accumNotify").checked,
+    accum_vol_mult: parseFloat($("accumVol").value),
+    accum_max_price_pct: parseFloat($("accumMaxPct").value),
+    accum_max_slow_pct: parseFloat($("accumMaxSlowPct").value),
+    accum_rsi_max: parseFloat($("accumRsiMax").value),
+    prealert_score: parseInt($("prealertScore").value,10),
+    prealert_min_delta: parseInt($("prealertMinDelta").value,10),
     fomo_max_spread_pct: parseFloat($("fomoMaxSpread").value),
     fomo_min_depth_idr: parseFloat($("fomoMinDepth").value),
+    alert_technical_enabled: $("alertTechnicalEnabled").checked,
+    alert_fomo_enabled: $("alertFomoEnabled").checked,
+    alert_fomo_early_enabled: $("alertFomoEarlyEnabled").checked,
+    alert_prealert_enabled: $("alertPrealertEnabled").checked,
+    alert_price_enabled: $("alertPriceEnabled").checked,
     open_time_enabled: $("openTimeEnabled").checked,
     open_time_hour: parseInt($("openTimeHour").value,10),
     open_time_minute: parseInt($("openTimeMinute").value,10),
@@ -2697,6 +3236,8 @@ $("cfgSave").addEventListener("click", async ()=>{
     auto_trade_order_type: $("atOrderType").value,
     auto_trade_slip_pct: parseFloat($("atSlip").value),
     auto_trade_max_spread_pct: parseFloat($("atMaxSpread").value),
+    auto_trade_min_depth_idr: parseFloat($("atMinDepth").value),
+    auto_trade_repeat_buy: $("atRepeatBuy").checked,
     auto_trade_dust_idr: parseFloat($("atDust").value),
     modules: Object.fromEntries(MODULE_KEYS.map(k=>[k, !!($("mod_"+k)||{}).checked])),
     bot_token: $("botToken").value.trim(),
@@ -2749,8 +3290,24 @@ $("cfgReset").addEventListener("click", async ()=>{
     $("fomoSlowHours").value = s.fomo_slow_window_hours;
     $("fomoSlowPct").value = s.fomo_slow_price_pct;
     $("fomoSlowVol").value = s.fomo_slow_vol_mult;
+    $("fomoEarlyEnabled").checked = !!s.fomo_early_enabled;
+    $("fomoEarlyPct").value = s.fomo_early_price_pct;
+    $("fomoEarlyVol").value = s.fomo_early_vol_mult;
+    $("accumEnabled").checked = !!s.accum_enabled;
+    $("accumNotify").checked = !!s.accum_notify;
+    $("accumVol").value = s.accum_vol_mult;
+    $("accumMaxPct").value = s.accum_max_price_pct;
+    $("accumMaxSlowPct").value = s.accum_max_slow_pct;
+    $("accumRsiMax").value = s.accum_rsi_max;
+    $("prealertScore").value = s.prealert_score;
+    $("prealertMinDelta").value = s.prealert_min_delta;
     $("fomoMaxSpread").value = s.fomo_max_spread_pct;
     $("fomoMinDepth").value = s.fomo_min_depth_idr;
+    $("alertTechnicalEnabled").checked = !!s.alert_technical_enabled;
+    $("alertFomoEnabled").checked = !!s.alert_fomo_enabled;
+    $("alertFomoEarlyEnabled").checked = !!s.alert_fomo_early_enabled;
+    $("alertPrealertEnabled").checked = !!s.alert_prealert_enabled;
+    $("alertPriceEnabled").checked = !!s.alert_price_enabled;
     $("openTimeEnabled").checked = !!s.open_time_enabled;
     $("openTimeHour").value = s.open_time_hour;
     $("openTimeMinute").value = s.open_time_minute;
@@ -2859,6 +3416,7 @@ $("presetDel").addEventListener("click", async ()=>{
 });
 
 applyPrioUI();
+initSortableTables();
 refreshStatus(); refreshLogs(); refreshSignals(); refreshFavorites();
 refreshPerformance(); refreshSimulation(); refreshHistory(); refreshMovers(); refreshPriceAlerts(); refreshFomoSim(); refreshFomoHistory(); refreshPaperTrade(); refreshAutoTrade(); loadPresetList();
 setInterval(refreshStatus, 2000);

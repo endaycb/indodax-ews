@@ -117,7 +117,23 @@ def params() -> Dict[str, Any]:
         "slip_pct": float(g("auto_trade_slip_pct", config.AUTO_TRADE_SLIP_PCT)),
         "max_spread_pct": float(g("auto_trade_max_spread_pct", config.AUTO_TRADE_MAX_SPREAD_PCT)),
         "dust_idr": float(g("auto_trade_dust_idr", config.AUTO_TRADE_DUST_IDR)),
+        "min_price": float(g("auto_trade_min_price", config.AUTO_TRADE_MIN_PRICE)),
+        "max_price": float(g("auto_trade_max_price", config.AUTO_TRADE_MAX_PRICE)),
+        "min_vol_idr": float(g("auto_trade_min_vol_idr", config.AUTO_TRADE_MIN_VOL_IDR)),
+        "min_depth_idr": float(g("auto_trade_min_depth_idr", config.AUTO_TRADE_MIN_DEPTH_IDR)),
+        "repeat_buy": bool(g("auto_trade_repeat_buy", config.AUTO_TRADE_REPEAT_BUY)),
     }
+
+
+def repeat_buy_enabled() -> bool:
+    """Boleh beli pair yang sama berulang dalam satu pump?
+
+    Dibaca `engine`/`main` untuk memutuskan apakah uji "new entry"
+    (`fomo_history.is_scanning`) masih dipakai. Ditaruh di sini, bukan dibaca
+    langsung dari settings di kedua entrypoint, supaya kebijakan "kapan boleh
+    beli" tetap punya satu sumber yang terlihat.
+    """
+    return bool(params()["repeat_buy"])
 
 
 def active() -> bool:
@@ -237,6 +253,8 @@ def on_new_pump(
     fomo_pct: float = 0.0,
     fomo_vol_mult: float = 0.0,
     spread_pct: Optional[float] = None,
+    vol_idr: Optional[float] = None,
+    depth_idr: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Titik masuk dari engine/main untuk SATU pump new entry.
 
@@ -266,6 +284,42 @@ def on_new_pump(
         return {"ok": False, "skipped": "harga tidak valid"}
     if price <= 0:
         return {"ok": False, "skipped": "harga tidak valid"}
+
+    # --- saringan "pump ini layak dibeli?" -------------------------------- #
+    # Ditaruh SEBELUM `holding()` karena guard itu memanggil API saldo: pump
+    # yang toh ditolak tidak perlu menghabiskan request. Lihat
+    # config.AUTO_TRADE_MIN_PRICE untuk angka & alasannya.
+    if p["min_price"] > 0 and price < p["min_price"]:
+        log.info("Auto-trade lewati %s: harga %s di bawah band beli (min %s).",
+                 display, format_idr(price), format_idr(p["min_price"]))
+        return {"ok": False, "skipped": f"harga di bawah {format_idr(p['min_price'])}"}
+    if p["max_price"] > 0 and price >= p["max_price"]:
+        log.info("Auto-trade lewati %s: harga %s di atas band beli (maks %s).",
+                 display, format_idr(price), format_idr(p["max_price"]))
+        return {"ok": False, "skipped": f"harga di atas {format_idr(p['max_price'])}"}
+    # Volume tidak terbaca -> JANGAN beli. Sama alasannya dengan guard saldo:
+    # menganggap "berarti cukup likuid" membalik arti gate-nya persis saat kita
+    # paling buta. Pemanggil selalu bisa mengisinya (scanner.pair_volume_24h).
+    if p["min_vol_idr"] > 0:
+        if vol_idr is None:
+            log.warning("Auto-trade lewati %s: volume 24 jam tidak diketahui.", display)
+            return {"ok": False, "skipped": "volume 24 jam tidak diketahui"}
+        if float(vol_idr) < p["min_vol_idr"]:
+            log.info("Auto-trade lewati %s: volume 24j %s di bawah minimum %s.",
+                     display, format_idr(vol_idr), format_idr(p["min_vol_idr"]))
+            return {"ok": False, "skipped": f"volume di bawah {format_idr(p['min_vol_idr'])}"}
+    # Kedalaman buku: fail-closed dengan alasan yang sama seperti volume di atas.
+    # Order beli di sini bertipe market secara default — buku yang tipis berarti
+    # harga isi bisa jauh di atas harga sinyal, dan itu memakan target margin
+    # sebelum posisinya sempat dibuka.
+    if p["min_depth_idr"] > 0:
+        if depth_idr is None or float(depth_idr) < 0:
+            log.warning("Auto-trade lewati %s: kedalaman buku tidak diketahui.", display)
+            return {"ok": False, "skipped": "kedalaman buku tidak diketahui"}
+        if float(depth_idr) < p["min_depth_idr"]:
+            log.info("Auto-trade lewati %s: depth %s di bawah minimum %s.",
+                     display, format_idr(depth_idr), format_idr(p["min_depth_idr"]))
+            return {"ok": False, "skipped": f"depth di bawah {format_idr(p['min_depth_idr'])}"}
 
     # --- guard tunggal: sudah pegang coin ini? (dari saldo Indodax) ---
     try:

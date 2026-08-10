@@ -9,21 +9,30 @@ Perintah:
   /status            ringkasan engine
   /perf              statistik win-rate
   /favorites         harga coin favorit
+  /movers            top gainer/loser 24 jam
   /fomo              posisi simulasi FOMO (terbuka + P&L) + Daftar FOMO aktif
   /paper             statistik paper trading FOMO (tiap pump, bersih fee+spread)
   /fomohistory [hari] <pair> riwayat pump satu pair, N hari terakhir (default 7)
   /fomotakeout <pair> stop lacak pump pair tsb lebih awal (Daftar FOMO)
   /autotrade         status auto-trade UANG SUNGGUHAN (posisi, target jual, saldo)
   /apihealth         cek kesehatan API — Indodax vs Telegram terpisah (request/error rate)
+  /modules           status ON/OFF tiap segmen dashboard
+  /alerts            daftar alert harga manual
+  /alert <pair> <op> <harga> [catatan]  tambah alert harga manual (op: >= atau <=)
+  /delalert <id>     hapus alert harga manual
   /pause /resume     matikan / nyalakan scan
   /scan <pair>       analisa satu pair on-demand (mis. /scan xrp_idr)
   /mute <pair> [dur] bisukan alert pair (dur: 30m, 2h, 1d; default 2h)
   /unmute <pair|all> aktifkan lagi
+  /mutes             daftar pair yang sedang di-mute
   /help              daftar perintah
 
 Keamanan: HANYA merespons pesan dari `chat_id` yang terkonfigurasi. Pesan dari
-chat lain diabaikan (di-log). Provider status/scan/favorites bersifat opsional
-(disuntik oleh engine/headless) supaya modul ini tidak bergantung pada scanner.
+chat lain diabaikan (di-log). Provider status/scan/favorites/movers bersifat
+opsional (disuntik oleh engine/headless) supaya modul ini tidak bergantung
+pada scanner. Balasan lebih panjang dari batas pesan Telegram (~4096 karakter)
+dipecah otomatis jadi beberapa pesan (`_split_message`) agar perintah dengan
+daftar panjang (mis. /fomo saat banyak pump aktif) tidak gagal terkirim.
 """
 
 from __future__ import annotations
@@ -67,16 +76,42 @@ def _is_number(text: str) -> bool:
         return False
 
 
+# Telegram menolak sendMessage di atas 4096 karakter (dihitung UTF-16). Batas
+# di bawah itu supaya masih ada margin untuk emoji (2 unit) dan tag HTML.
+_TELEGRAM_MSG_LIMIT = 3500
+
+
+def _split_message(text: str, limit: int = _TELEGRAM_MSG_LIMIT) -> list[str]:
+    """Pecah pesan panjang jadi beberapa bagian pada batas baris (tidak memotong
+    di tengah baris, supaya tag HTML seperti <b>...</b> tidak pernah terbelah)."""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > limit and current:
+            chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 class BotCommander:
     def __init__(
         self,
         status_fn: Optional[Callable[[], str]] = None,
         scan_fn: Optional[Callable[[str], str]] = None,
         favorites_fn: Optional[Callable[[], str]] = None,
+        movers_fn: Optional[Callable[[], str]] = None,
     ):
         self._status_fn = status_fn
         self._scan_fn = scan_fn
         self._favorites_fn = favorites_fn
+        self._movers_fn = movers_fn
         self._session = build_session()
         self._offset = 0
         self._stop = threading.Event()
@@ -104,6 +139,13 @@ class BotCommander:
         )
 
     def _send(self, token: str, chat_id: str, text: str) -> None:
+        """Kirim balasan; pesan panjang dipecah jadi beberapa sendMessage
+        (mis. /fomo saat banyak posisi/pump aktif bisa lewat 4096 karakter dan
+        dulu ditolak Telegram tanpa jejak selain warning di log)."""
+        for chunk in _split_message(text):
+            self._send_one(token, chat_id, chunk)
+
+    def _send_one(self, token: str, chat_id: str, text: str) -> None:
         try:
             resp = self._session.post(
                 _API.format(token=token, method="sendMessage"),
@@ -173,6 +215,8 @@ class BotCommander:
             return performance.summary_text()
         if cmd in ("favorites", "fav"):
             return self._favorites_fn() if self._favorites_fn else "Favorit tidak tersedia."
+        if cmd == "movers":
+            return self._movers_fn() if self._movers_fn else "Top movers tidak tersedia."
         if cmd in ("fomo", "fomosim"):
             import fomo_sim
             import fomo_history
@@ -237,6 +281,64 @@ class BotCommander:
             lines.append("")
             lines += _section("API Health — Telegram", api_stats("telegram"))
             return "\n".join(lines)
+        if cmd in ("modules", "segments"):
+            mods = settings_store.get_modules()
+            lines = ["🧩 <b>Status Segmen</b>"]
+            for name, on in mods.items():
+                lines.append(f"{'🟢' if on else '⚪'} {name}")
+            return "\n".join(lines)
+        if cmd == "alerts":
+            import price_alert
+            if not settings_store.module_enabled("price_alerts"):
+                return "🔔 <b>Alert harga</b>: segmen nonaktif (nyalakan di ⚙️ dashboard)."
+            items = price_alert.list_alerts()
+            if not items:
+                return (
+                    "🔔 Belum ada alert harga manual.\n"
+                    "Tambah: /alert &lt;pair&gt; &lt;&gt;=|&lt;=&gt; &lt;harga&gt; [catatan]"
+                )
+            from telegram import esc
+            lines = ["🔔 <b>Alert Harga Manual</b>"]
+            for it in items:
+                status = "✅ kena" if it.get("triggered") else "⏳ aktif"
+                note = f" — {esc(it['note'])}" if it.get("note") else ""
+                lines.append(
+                    f"#{it['id']} <b>{esc(it['pair'])}</b> {esc(it['op'])} "
+                    f"{format_idr(it['price'])} ({status}){note}"
+                )
+            return "\n".join(lines)
+        if cmd == "alert":
+            import price_alert
+            if not settings_store.module_enabled("price_alerts"):
+                return "🔔 <b>Alert harga</b>: segmen nonaktif (nyalakan di ⚙️ dashboard)."
+            if len(args) < 3:
+                return (
+                    "Format: /alert &lt;pair&gt; &lt;&gt;=|&lt;=&gt; &lt;harga&gt; [catatan]\n"
+                    "mis. /alert xrp_idr &gt;= 10000 target jual"
+                )
+            pair = args[0].lower()
+            if not pair.endswith("_" + config.QUOTE_CURRENCY):
+                pair = f"{pair}_{config.QUOTE_CURRENCY}"
+            op = args[1]
+            if op not in (">=", "<="):
+                return "Operator harus &gt;= atau &lt;= — mis. /alert xrp_idr &gt;= 10000"
+            if not _is_number(args[2]):
+                return f"Harga tidak valid: {args[2]}"
+            price = float(args[2])
+            note = " ".join(args[3:])
+            items = price_alert.add_alert(pair, op, price, note)
+            new_id = items[-1]["id"]
+            return f"🔔 Alert #{new_id} ditambahkan: <b>{pair}</b> {op} {format_idr(price)}"
+        if cmd == "delalert":
+            import price_alert
+            if not args or not _is_number(args[0]):
+                return "Format: /delalert &lt;id&gt; — lihat id lewat /alerts"
+            alert_id = int(float(args[0]))
+            before = len(price_alert.list_alerts())
+            items = price_alert.remove_alert(alert_id)
+            if len(items) == before:
+                return f"Tidak ada alert dengan id #{alert_id}."
+            return f"🗑️ Alert #{alert_id} dihapus."
         if cmd == "pause":
             settings_store.update({"enabled": False})
             return "⏸️ EWS di-<b>pause</b>. Scan dihentikan."
@@ -265,6 +367,16 @@ class BotCommander:
                 return "🔊 Semua mute dibersihkan."
             settings_store.remove_mute(args[0].lower())
             return f"🔊 <b>{args[0].lower()}</b> di-unmute."
+        if cmd == "mutes":
+            mutes = settings_store.muted_pairs()
+            if not mutes:
+                return "🔊 Tidak ada pair yang sedang di-mute."
+            now = time.time()
+            lines = ["🔇 <b>Pair di-mute</b>"]
+            for pair, until in sorted(mutes.items(), key=lambda kv: kv[1]):
+                remaining = max(0, int((float(until) - now) // 60))
+                lines.append(f"• <b>{pair}</b> — sisa {remaining} menit")
+            return "\n".join(lines)
         return f"Perintah tidak dikenal: {text[:40]}\nKetik /help."
 
     @staticmethod
@@ -274,6 +386,7 @@ class BotCommander:
             "/status — ringkasan engine\n"
             "/perf — statistik win-rate\n"
             "/favorites — harga coin favorit\n"
+            "/movers — top gainer/loser 24 jam\n"
             "/fomo — posisi simulasi FOMO (terbuka + P&amp;L) + Daftar FOMO aktif\n"
             "/paper — statistik paper trading FOMO (tiap pump, bersih fee+spread)\n"
             "/fomohistory [hari] &lt;pair&gt; — riwayat pump satu pair, N hari terakhir, default 7 "
@@ -281,9 +394,15 @@ class BotCommander:
             "/fomotakeout &lt;pair&gt; — stop lacak pump pair tsb lebih awal\n"
             "/autotrade — status auto-trade uang sungguhan (posisi, target, saldo)\n"
             "/apihealth — cek kesehatan API Indodax &amp; Telegram terpisah (request/error rate)\n"
+            "/modules — status ON/OFF tiap segmen dashboard\n"
+            "/alerts — daftar alert harga manual\n"
+            "/alert &lt;pair&gt; &lt;&gt;=|&lt;=&gt; &lt;harga&gt; [catatan] — tambah alert harga "
+            "(mis. /alert xrp_idr &gt;= 10000)\n"
+            "/delalert &lt;id&gt; — hapus alert harga manual\n"
             "/pause · /resume — matikan / nyalakan scan\n"
             "/scan &lt;pair&gt; — analisa 1 pair (mis. /scan xrp_idr)\n"
             "/mute &lt;pair&gt; [durasi] — bisukan (30m/2h/1d)\n"
             "/unmute &lt;pair|all&gt; — aktifkan lagi\n"
+            "/mutes — daftar pair yang sedang di-mute\n"
             "/help — bantuan ini"
         )
